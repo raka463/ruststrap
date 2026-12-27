@@ -1,0 +1,18 @@
+# Build output
+/target
+**/*.rs.bk
+*.pdb
+
+# Cargo lockfile (optional: keep committed for binary crates)
+# Cargo.lock
+
+# Local user mods and overrides
+/mods/
+config.local.toml
+
+# Editor / OS metadata
+.vscode/
+.idea/
+*.swp
+Thumbs.db
+desktop.ini
