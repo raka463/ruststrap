@@ -350,6 +350,13 @@ fn find_latest_log(logs_dir: &Path) -> Result<PathBuf, String> {
         if !is_log {
             continue;
         }
+        let is_crash_handler = path
+            .file_name()
+            .and_then(|n| n.to_str())
+            .is_some_and(|name| name.to_ascii_lowercase().contains("crashhandler"));
+        if is_crash_handler {
+            continue;
+        }
         let modified = fs::metadata(&path)
             .and_then(|m| m.modified())
             .unwrap_or(SystemTime::UNIX_EPOCH);
@@ -501,5 +508,25 @@ mod tests {
         assert_eq!(report.rejected.len(), 1);
         assert_eq!(report.rejected[0].0, "FIntGrassMovementReducedMotionFactor");
         assert_eq!(report.other_warnings.len(), 1);
+    }
+
+    #[test]
+    fn find_latest_log_skips_crash_handler() {
+        let dir = std::env::temp_dir().join(format!(
+            "ruststrap_log_test_{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+
+        let player_log = dir.join("0.700.0_20261227T000000Z_Player_12345_last.log");
+        fs::write(&player_log, "player log").unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        let crash_log = dir.join("0.700.0_20261227T000001Z_CrashHandler_99999_last.log");
+        fs::write(&crash_log, "crash handler log").unwrap();
+
+        let picked = find_latest_log(&dir).unwrap();
+        let _ = fs::remove_dir_all(&dir);
+        assert_eq!(picked, player_log);
     }
 }

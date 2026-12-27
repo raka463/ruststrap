@@ -3,10 +3,21 @@ use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 
+/// UI color theme persisted in `config.toml`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum ThemeMode {
+    #[default]
+    Dark,
+    Light,
+}
+
 /// Top-level configuration loaded from `config.toml`.
 #[derive(Debug, Clone, Deserialize, Serialize)]
 #[serde(default)]
 pub struct Config {
+    pub theme: ThemeMode,
+    pub first_run_complete: bool,
     pub mods: ModsConfig,
     pub optimizer: OptimizerConfig,
     /// Allowlisted Roblox FastFlags written to `ClientAppSettings.json`.
@@ -34,6 +45,8 @@ impl Default for Config {
         );
 
         Self {
+            theme: ThemeMode::Dark,
+            first_run_complete: false,
             mods: ModsConfig::default(),
             optimizer: OptimizerConfig::default(),
             flags,

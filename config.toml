@@ -1,21 +1,16 @@
-# ruststrap configuration
+theme = "dark"
+first_run_complete = true
 
 [mods]
 enabled = true
 dir = "mods"
 
 [optimizer]
-# Sets GpuPreference=2; in HKCU\Software\Microsoft\DirectX\UserGpuPreferences
 high_performance_gpu = true
-# Adds DISABLEDXMAXIMIZEDWINDOWEDMODE in HKCU\...\AppCompatFlags\Layers
 disable_fullscreen_optimizations = true
-# One of: "normal", "above_normal", "high"
-process_priority = "above_normal"
-# Optional FPS cap written to %LocalAppData%\Roblox\GlobalBasicSettings_13.xml
-# fps_cap = 240
+process_priority = "high"
 
 [flags]
-# Only allowlisted geometry LOD flags are written to ClientAppSettings.json.
 DFIntCSGLevelOfDetailSwitchingDistance = 250
 DFIntCSGLevelOfDetailSwitchingDistanceL12 = 500
 DFIntCSGLevelOfDetailSwitchingDistanceL23 = 750
