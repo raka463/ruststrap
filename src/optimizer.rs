@@ -10,29 +10,64 @@ const DISABLE_FSO_FLAG: &str = "DISABLEDXMAXIMIZEDWINDOWEDMODE";
 const FRAMERATE_CAP_OPEN: &str = r#"<int name="FramerateCap">"#;
 const FRAMERATE_CAP_CLOSE: &str = "</int>";
 
-/// Applies configured registry and XML optimizations before launching Roblox.
-pub fn apply_prelaunch_optimizations(exe_path: &Path, cfg: &OptimizerConfig) -> Vec<String> {
-    let mut warnings = Vec::new();
+/// Report of pre-launch optimizations (applied or simulated in dry-run mode).
+#[derive(Debug, Default)]
+pub struct PrelaunchReport {
+    pub actions: Vec<String>,
+    pub warnings: Vec<String>,
+}
 
-    if cfg.high_performance_gpu
-        && let Err(e) = set_gpu_preference(exe_path)
-    {
-        warnings.push(format!("GPU preference: {e}"));
+/// Applies (or simulates when `dry_run` is true) registry and XML optimizations.
+pub fn apply_prelaunch_optimizations(
+    exe_path: &Path,
+    cfg: &OptimizerConfig,
+    dry_run: bool,
+) -> PrelaunchReport {
+    let mut report = PrelaunchReport::default();
+
+    if cfg.high_performance_gpu {
+        if dry_run {
+            report.actions.push(format!(
+                "[dry-run] set GpuPreference=2; for {}",
+                exe_path.display()
+            ));
+        } else {
+            match set_gpu_preference(exe_path) {
+                Ok(()) => report.actions.push("GPU preference set to high performance".into()),
+                Err(e) => report.warnings.push(format!("GPU preference: {e}")),
+            }
+        }
     }
 
-    if cfg.disable_fullscreen_optimizations
-        && let Err(e) = disable_fullscreen_optimizations(exe_path)
-    {
-        warnings.push(format!("Fullscreen optimizations: {e}"));
+    if cfg.disable_fullscreen_optimizations {
+        if dry_run {
+            report.actions.push(format!(
+                "[dry-run] ensure {DISABLE_FSO_FLAG} in AppCompatFlags\\Layers for {}",
+                exe_path.display()
+            ));
+        } else {
+            match disable_fullscreen_optimizations(exe_path) {
+                Ok(()) => report.actions.push("fullscreen optimizations disabled".into()),
+                Err(e) => report.warnings.push(format!("Fullscreen optimizations: {e}")),
+            }
+        }
     }
 
-    if let Some(fps_cap) = cfg.fps_cap
-        && let Err(e) = update_fps_cap(fps_cap)
-    {
-        warnings.push(format!("FPS cap: {e}"));
+    if let Some(fps_cap) = cfg.fps_cap {
+        if dry_run {
+            report.actions.push(format!(
+                "[dry-run] set FramerateCap={fps_cap} in GlobalBasicSettings_13.xml"
+            ));
+        } else {
+            match update_fps_cap(fps_cap) {
+                Ok(true) => report.actions.push(format!("FramerateCap updated to {fps_cap}")),
+                Ok(false) => report.actions.push(format!("FramerateCap unchanged ({fps_cap})")),
+                Err(e) => report.warnings.push(format!("FPS cap: {e}")),
+            }
+        }
     }
 
-    warnings
+    report
 }
 
 /// Sets `GpuPreference=2;` (High Performance GPU) for `exe_path` in
@@ -40,7 +75,7 @@ pub fn apply_prelaunch_optimizations(exe_path: &Path, cfg: &OptimizerConfig) -> 
 #[cfg(windows)]
 pub fn set_gpu_preference(exe_path: &Path) -> Result<(), String> {
     let value_name = exe_path.to_string_lossy();
-    reg_set_sz(GPU_PREFS_SUBKEY, &value_name, "GpuPreference=2;")
+    reg_set_sz(GPU_PREFS_SUBKEY, Some(&value_name), "GpuPreference=2;")
 }
 
 #[cfg(not(windows))]
@@ -54,12 +89,12 @@ pub fn set_gpu_preference(_exe_path: &Path) -> Result<(), String> {
 #[cfg(windows)]
 pub fn disable_fullscreen_optimizations(exe_path: &Path) -> Result<(), String> {
     let value_name = exe_path.to_string_lossy();
-    let existing = reg_get_sz(APP_COMPAT_LAYERS_SUBKEY, &value_name);
+    let existing = reg_get_sz(APP_COMPAT_LAYERS_SUBKEY, Some(&value_name));
     let updated = merge_compat_layer(existing.as_deref());
     if existing.as_deref() == Some(updated.as_str()) {
         return Ok(());
     }
-    reg_set_sz(APP_COMPAT_LAYERS_SUBKEY, &value_name, &updated)
+    reg_set_sz(APP_COMPAT_LAYERS_SUBKEY, Some(&value_name), &updated)
 }
 
 #[cfg(not(windows))]
@@ -68,6 +103,7 @@ pub fn disable_fullscreen_optimizations(_exe_path: &Path) -> Result<(), String> 
 }
 
 /// Sets the priority class of the spawned Roblox process.
+/// Never supports `Realtime` priority.
 #[cfg(windows)]
 pub fn set_process_priority(pid: u32, priority: ProcessPriority) -> Result<(), String> {
     use windows::Win32::Foundation::CloseHandle;
@@ -183,8 +219,9 @@ fn to_wide_null(s: &str) -> Vec<u16> {
     s.encode_utf16().chain(std::iter::once(0)).collect()
 }
 
+/// Sets a `REG_SZ` value under `HKCU\<subkey>`. `value_name = None` targets the `(Default)` value.
 #[cfg(windows)]
-fn reg_set_sz(subkey: &str, value_name: &str, data: &str) -> Result<(), String> {
+pub(crate) fn reg_set_sz(subkey: &str, value_name: Option<&str>, data: &str) -> Result<(), String> {
     use windows::Win32::Foundation::ERROR_SUCCESS;
     use windows::Win32::System::Registry::{
         HKEY, HKEY_CURRENT_USER, KEY_SET_VALUE, REG_OPTION_NON_VOLATILE, REG_SZ, RegCloseKey,
@@ -193,7 +230,7 @@ fn reg_set_sz(subkey: &str, value_name: &str, data: &str) -> Result<(), String> 
     use windows::core::PCWSTR;
 
     let subkey_w = to_wide_null(subkey);
-    let name_w = to_wide_null(value_name);
+    let name_w = value_name.map(to_wide_null);
     let data_w = to_wide_null(data);
     let data_bytes = unsafe {
         std::slice::from_raw_parts(data_w.as_ptr() as *const u8, data_w.len() * size_of::<u16>())
@@ -219,18 +256,16 @@ fn reg_set_sz(subkey: &str, value_name: &str, data: &str) -> Result<(), String> 
             ));
         }
 
-        let set_status = RegSetValueExW(
-            key,
-            PCWSTR::from_raw(name_w.as_ptr()),
-            None,
-            REG_SZ,
-            Some(data_bytes),
-        );
+        let name_ptr = name_w
+            .as_ref()
+            .map_or(PCWSTR::null(), |v| PCWSTR::from_raw(v.as_ptr()));
+        let set_status = RegSetValueExW(key, name_ptr, None, REG_SZ, Some(data_bytes));
         let _ = RegCloseKey(key);
 
         if set_status != ERROR_SUCCESS {
             return Err(format!(
-                "RegSetValueExW('{value_name}') failed with error {}",
+                "RegSetValueExW('{}') failed with error {}",
+                value_name.unwrap_or("(Default)"),
                 set_status.0
             ));
         }
@@ -239,8 +274,9 @@ fn reg_set_sz(subkey: &str, value_name: &str, data: &str) -> Result<(), String> 
     Ok(())
 }
 
+/// Reads a `REG_SZ` value under `HKCU\<subkey>`. `value_name = None` reads the `(Default)` value.
 #[cfg(windows)]
-fn reg_get_sz(subkey: &str, value_name: &str) -> Option<String> {
+pub(crate) fn reg_get_sz(subkey: &str, value_name: Option<&str>) -> Option<String> {
     use windows::Win32::Foundation::ERROR_SUCCESS;
     use windows::Win32::System::Registry::{
         HKEY, HKEY_CURRENT_USER, KEY_QUERY_VALUE, REG_SZ, REG_VALUE_TYPE, RegCloseKey,
@@ -249,7 +285,7 @@ fn reg_get_sz(subkey: &str, value_name: &str) -> Option<String> {
     use windows::core::PCWSTR;
 
     let subkey_w = to_wide_null(subkey);
-    let name_w = to_wide_null(value_name);
+    let name_w = value_name.map(to_wide_null);
 
     unsafe {
         let mut key = HKEY::default();
@@ -264,11 +300,14 @@ fn reg_get_sz(subkey: &str, value_name: &str) -> Option<String> {
             return None;
         }
 
+        let name_ptr = name_w
+            .as_ref()
+            .map_or(PCWSTR::null(), |v| PCWSTR::from_raw(v.as_ptr()));
         let mut value_type = REG_VALUE_TYPE::default();
         let mut byte_len: u32 = 0;
         let query_len = RegQueryValueExW(
             key,
-            PCWSTR::from_raw(name_w.as_ptr()),
+            name_ptr,
             None,
             Some(&mut value_type),
             None,
@@ -282,7 +321,7 @@ fn reg_get_sz(subkey: &str, value_name: &str) -> Option<String> {
         let mut buf = vec![0u8; byte_len as usize];
         let query_data = RegQueryValueExW(
             key,
-            PCWSTR::from_raw(name_w.as_ptr()),
+            name_ptr,
             None,
             Some(&mut value_type),
             Some(buf.as_mut_ptr()),
@@ -304,6 +343,24 @@ fn reg_get_sz(subkey: &str, value_name: &str) -> Option<String> {
         }
         Some(String::from_utf16_lossy(&wide))
     }
+}
+
+/// Deletes `HKCU\<subkey>` and all its child keys. Missing keys are treated as success.
+#[cfg(windows)]
+pub(crate) fn reg_delete_tree(subkey: &str) -> Result<(), String> {
+    use windows::Win32::Foundation::{ERROR_FILE_NOT_FOUND, ERROR_SUCCESS};
+    use windows::Win32::System::Registry::{HKEY_CURRENT_USER, RegDeleteTreeW};
+    use windows::core::PCWSTR;
+
+    let subkey_w = to_wide_null(subkey);
+    let status = unsafe { RegDeleteTreeW(HKEY_CURRENT_USER, PCWSTR::from_raw(subkey_w.as_ptr())) };
+    if status != ERROR_SUCCESS && status != ERROR_FILE_NOT_FOUND {
+        return Err(format!(
+            "RegDeleteTreeW('HKCU\\{subkey}') failed with error {}",
+            status.0
+        ));
+    }
+    Ok(())
 }
 
 #[cfg(test)]

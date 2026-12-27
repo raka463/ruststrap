@@ -1,15 +1,234 @@
 use crate::config::FlagValue;
-use std::collections::BTreeMap;
+use crate::roblox;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::time::SystemTime;
 
-/// Strict allowlist of geometry LOD FastFlags permitted in `ClientAppSettings.json`.
-pub const ALLOWED_FLAGS: &[&str] = &[
+/// Built-in strict allowlist of permitted FastFlags.
+pub const DEFAULT_ALLOWED_FLAGS: &[&str] = &[
     "DFIntCSGLevelOfDetailSwitchingDistance",
     "DFIntCSGLevelOfDetailSwitchingDistanceL12",
     "DFIntCSGLevelOfDetailSwitchingDistanceL23",
     "DFIntCSGLevelOfDetailSwitchingDistanceL34",
+    "FIntGrassMovementReducedMotionFactor",
 ];
+
+/// Source used to build the active [`Allowlist`].
+#[derive(Debug, Clone)]
+pub enum AllowlistSource {
+    BuiltIn,
+    External(PathBuf),
+}
+
+impl AllowlistSource {
+    pub fn label(&self) -> String {
+        match self {
+            Self::BuiltIn => "built-in".to_string(),
+            Self::External(p) => p
+                .file_name()
+                .map(|n| n.to_string_lossy().into_owned())
+                .unwrap_or_else(|| p.display().to_string()),
+        }
+    }
+}
+
+/// Active FastFlag allowlist (built-in defaults or overridden by `allowlist.json`).
+#[derive(Debug, Clone)]
+pub struct Allowlist {
+    entries: BTreeSet<String>,
+    pub source: AllowlistSource,
+}
+
+impl Allowlist {
+    /// Returns the built-in strict allowlist.
+    pub fn built_in() -> Self {
+        Self {
+            entries: DEFAULT_ALLOWED_FLAGS
+                .iter()
+                .map(|s| (*s).to_string())
+                .collect(),
+            source: AllowlistSource::BuiltIn,
+        }
+    }
+
+    /// Loads `allowlist.json` from `base_dir` (or cwd) when present; otherwise falls back to built-in.
+    /// Expects a JSON array of flag name strings, e.g. `["DFIntCSGLevelOfDetailSwitchingDistance"]`.
+    pub fn load(base_dir: Option<&Path>) -> Self {
+        let mut candidates = Vec::new();
+        if let Some(dir) = base_dir
+            && !dir.as_os_str().is_empty()
+        {
+            candidates.push(dir.join("allowlist.json"));
+        }
+        candidates.push(PathBuf::from("allowlist.json"));
+
+        for path in candidates {
+            if !path.is_file() {
+                continue;
+            }
+            if let Ok(raw) = fs::read_to_string(&path)
+                && let Ok(list) = serde_json::from_str::<Vec<String>>(&raw)
+            {
+                let entries: BTreeSet<String> = list
+                    .into_iter()
+                    .map(|s| s.trim().to_string())
+                    .filter(|s| !s.is_empty())
+                    .collect();
+                return Self {
+                    entries,
+                    source: AllowlistSource::External(path),
+                };
+            }
+        }
+
+        Self::built_in()
+    }
+
+    pub fn contains(&self, name: &str) -> bool {
+        self.entries.contains(name)
+    }
+
+    pub fn iter(&self) -> impl Iterator<Item = &str> {
+        self.entries.iter().map(String::as_str)
+    }
+}
+
+/// Validation status returned by [`check_flag`] and [`check_flag_raw`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum FlagCheckResult {
+    Allowed { reason: String },
+    Blocked { reason: String },
+    Invalid { reason: String },
+}
+
+impl FlagCheckResult {
+    pub const fn badge(&self) -> &'static str {
+        match self {
+            Self::Allowed { .. } => "ALLOWED",
+            Self::Blocked { .. } => "BLOCKED",
+            Self::Invalid { .. } => "INVALID",
+        }
+    }
+
+    pub fn reason(&self) -> &str {
+        match self {
+            Self::Allowed { reason } | Self::Blocked { reason } | Self::Invalid { reason } => {
+                reason
+            }
+        }
+    }
+}
+
+/// Checks a flag key and typed value against the allowlist and prefix type rules.
+pub fn check_flag(key: &str, value: &FlagValue, allowlist: &Allowlist) -> FlagCheckResult {
+    let key = key.trim();
+    if let Err(reason) = validate_key_syntax(key) {
+        return FlagCheckResult::Invalid { reason };
+    }
+    if !allowlist.contains(key) {
+        return FlagCheckResult::Blocked {
+            reason: format!("not in {} allowlist", allowlist.source.label()),
+        };
+    }
+
+    if is_int_flag(key) {
+        return match value {
+            FlagValue::Int(n) => {
+                if key == "FIntGrassMovementReducedMotionFactor" && *n < 0 {
+                    FlagCheckResult::Invalid {
+                        reason: "expected non-negative integer".into(),
+                    }
+                } else {
+                    FlagCheckResult::Allowed {
+                        reason: "allowlisted int flag".into(),
+                    }
+                }
+            }
+            _ => FlagCheckResult::Invalid {
+                reason: "expected integer value".into(),
+            },
+        };
+    }
+
+    if is_bool_flag(key) {
+        return match value {
+            FlagValue::Bool(_) => FlagCheckResult::Allowed {
+                reason: "allowlisted bool flag".into(),
+            },
+            _ => FlagCheckResult::Invalid {
+                reason: "expected boolean value".into(),
+            },
+        };
+    }
+
+    FlagCheckResult::Allowed {
+        reason: "allowlisted flag".into(),
+    }
+}
+
+/// Parses a raw string value from UI/CLI input and validates it via [`check_flag`].
+pub fn check_flag_raw(key: &str, raw_value: &str, allowlist: &Allowlist) -> FlagCheckResult {
+    let key = key.trim();
+    if let Err(reason) = validate_key_syntax(key) {
+        return FlagCheckResult::Invalid { reason };
+    }
+    if !allowlist.contains(key) {
+        return FlagCheckResult::Blocked {
+            reason: format!("not in {} allowlist", allowlist.source.label()),
+        };
+    }
+
+    let raw = raw_value.trim();
+    if is_int_flag(key) {
+        return match raw.parse::<i64>() {
+            Ok(n) => check_flag(key, &FlagValue::Int(n), allowlist),
+            Err(_) => FlagCheckResult::Invalid {
+                reason: "value must be an integer".into(),
+            },
+        };
+    }
+    if is_bool_flag(key) {
+        return match raw.to_ascii_lowercase().as_str() {
+            "true" => check_flag(key, &FlagValue::Bool(true), allowlist),
+            "false" => check_flag(key, &FlagValue::Bool(false), allowlist),
+            _ => FlagCheckResult::Invalid {
+                reason: "value must be true or false".into(),
+            },
+        };
+    }
+    if raw.is_empty() {
+        return FlagCheckResult::Invalid {
+            reason: "value cannot be empty".into(),
+        };
+    }
+    check_flag(key, &FlagValue::String(raw.to_string()), allowlist)
+}
+
+fn validate_key_syntax(key: &str) -> Result<(), String> {
+    if key.is_empty() {
+        return Err("flag name is empty".into());
+    }
+    let mut chars = key.chars();
+    let Some(first) = chars.next() else {
+        return Err("flag name is empty".into());
+    };
+    if !first.is_ascii_alphabetic() {
+        return Err("flag name must start with a letter".into());
+    }
+    if !chars.all(|c| c.is_ascii_alphanumeric() || c == '_') {
+        return Err("flag name contains invalid characters".into());
+    }
+    Ok(())
+}
+
+fn is_int_flag(key: &str) -> bool {
+    key.starts_with("DFInt") || key.starts_with("FInt") || key.starts_with("SFInt")
+}
+
+fn is_bool_flag(key: &str) -> bool {
+    key.starts_with("DFFlag") || key.starts_with("FFlag") || key.starts_with("SFFlag")
+}
 
 /// Summary of applying FastFlags.
 #[derive(Debug, Default)]
@@ -19,23 +238,22 @@ pub struct FlagApplyReport {
     pub rejected: Vec<String>,
 }
 
-/// Returns `true` only if `name` is in the geometry LOD allowlist.
-pub fn is_allowed_flag(name: &str) -> bool {
-    ALLOWED_FLAGS.contains(&name)
-}
-
-/// Splits configured flags into `(allowlisted, rejected_names)`.
+/// Splits configured flags into `(allowlisted_and_valid, rejected_names_with_reason)`.
 pub fn filter_allowlisted(
     flags: &BTreeMap<String, FlagValue>,
+    allowlist: &Allowlist,
 ) -> (BTreeMap<String, FlagValue>, Vec<String>) {
     let mut allowed = BTreeMap::new();
     let mut rejected = Vec::new();
 
     for (key, value) in flags {
-        if is_allowed_flag(key) {
-            allowed.insert(key.clone(), value.clone());
-        } else {
-            rejected.push(key.clone());
+        match check_flag(key, value, allowlist) {
+            FlagCheckResult::Allowed { .. } => {
+                allowed.insert(key.clone(), value.clone());
+            }
+            FlagCheckResult::Blocked { reason } | FlagCheckResult::Invalid { reason } => {
+                rejected.push(format!("{key} ({reason})"));
+            }
         }
     }
 
@@ -46,8 +264,10 @@ pub fn filter_allowlisted(
 pub fn apply_flags(
     version_dir: &Path,
     flags: &BTreeMap<String, FlagValue>,
+    allowlist: &Allowlist,
+    dry_run: bool,
 ) -> Result<FlagApplyReport, String> {
-    let (allowed, rejected) = filter_allowlisted(flags);
+    let (allowed, rejected) = filter_allowlisted(flags, allowlist);
     if allowed.is_empty() {
         return Ok(FlagApplyReport {
             path: None,
@@ -57,6 +277,15 @@ pub fn apply_flags(
     }
 
     let settings_dir = version_dir.join("ClientSettings");
+    let target = settings_dir.join("ClientAppSettings.json");
+    if dry_run {
+        return Ok(FlagApplyReport {
+            path: Some(target),
+            written: allowed.len(),
+            rejected,
+        });
+    }
+
     fs::create_dir_all(&settings_dir).map_err(|e| {
         format!(
             "failed to create ClientSettings dir '{}': {e}",
@@ -64,20 +293,15 @@ pub fn apply_flags(
         )
     })?;
 
-    let target = settings_dir.join("ClientAppSettings.json");
     let json = serde_json::to_string_pretty(&allowed)
         .map_err(|e| format!("failed to serialize ClientAppSettings.json: {e}"))?;
 
-    // Write via a temporary file in the same directory and rename for atomic replacement.
     let tmp = settings_dir.join("ClientAppSettings.json.tmp");
     fs::write(&tmp, format!("{json}\n"))
         .map_err(|e| format!("failed to write temp file '{}': {e}", tmp.display()))?;
     if let Err(e) = fs::rename(&tmp, &target) {
         let _ = fs::remove_file(&tmp);
-        return Err(format!(
-            "failed to replace '{}': {e}",
-            target.display()
-        ));
+        return Err(format!("failed to replace '{}': {e}", target.display()));
     }
 
     Ok(FlagApplyReport {
@@ -87,22 +311,195 @@ pub fn apply_flags(
     })
 }
 
+/// Results from scanning the newest Roblox log for FastFlag acceptance/rejection.
+#[derive(Debug, Clone, Default)]
+pub struct LogVerifyReport {
+    pub log_path: PathBuf,
+    pub accepted: Vec<String>,
+    pub rejected: Vec<(String, String)>,
+    pub other_warnings: Vec<String>,
+}
+
+/// Scans the newest `.log` file under `%LocalAppData%\Roblox\logs`.
+pub fn verify_flags_from_latest_log(
+    configured: &BTreeMap<String, FlagValue>,
+    allowlist: &Allowlist,
+) -> Result<LogVerifyReport, String> {
+    let dir = roblox::logs_dir()?;
+    let log_path = find_latest_log(&dir)?;
+    let content = fs::read_to_string(&log_path)
+        .map_err(|e| format!("failed to read log '{}': {e}", log_path.display()))?;
+    let mut report = scan_log_for_flags(&content, configured, allowlist);
+    report.log_path = log_path;
+    Ok(report)
+}
+
+fn find_latest_log(logs_dir: &Path) -> Result<PathBuf, String> {
+    let entries = fs::read_dir(logs_dir)
+        .map_err(|e| format!("failed to read Roblox logs dir '{}': {e}", logs_dir.display()))?;
+
+    let mut latest: Option<(SystemTime, PathBuf)> = None;
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if !path.is_file() {
+            continue;
+        }
+        let is_log = path
+            .extension()
+            .is_some_and(|ext| ext.eq_ignore_ascii_case("log"));
+        if !is_log {
+            continue;
+        }
+        let modified = fs::metadata(&path)
+            .and_then(|m| m.modified())
+            .unwrap_or(SystemTime::UNIX_EPOCH);
+        if latest.as_ref().is_none_or(|(best, _)| modified > *best) {
+            latest = Some((modified, path));
+        }
+    }
+
+    latest
+        .map(|(_, p)| p)
+        .ok_or_else(|| format!("no .log files found in '{}'", logs_dir.display()))
+}
+
+fn scan_log_for_flags(
+    content: &str,
+    configured: &BTreeMap<String, FlagValue>,
+    allowlist: &Allowlist,
+) -> LogVerifyReport {
+    let mut rejected: Vec<(String, String)> = Vec::new();
+    let mut rejected_keys = BTreeSet::new();
+    let mut other_warnings = Vec::new();
+
+    for line in content.lines() {
+        let lower = line.to_ascii_lowercase();
+        let mentions_flag = lower.contains("fflag")
+            || lower.contains("dfint")
+            || lower.contains("fint")
+            || lower.contains("fastflag")
+            || lower.contains("clientappsettings");
+        if !mentions_flag {
+            continue;
+        }
+
+        let is_problem = lower.contains("reject")
+            || lower.contains("ignor")
+            || lower.contains("unknown")
+            || lower.contains("disallow")
+            || lower.contains("not allowed")
+            || lower.contains("invalid")
+            || lower.contains("skip");
+        if !is_problem {
+            continue;
+        }
+
+        let snippet = truncate_line(line.trim(), 120);
+        let mut matched_configured = false;
+        for key in configured.keys() {
+            if line.contains(key.as_str()) {
+                matched_configured = true;
+                if rejected_keys.insert(key.clone()) {
+                    rejected.push((key.clone(), snippet.clone()));
+                }
+            }
+        }
+        if !matched_configured && other_warnings.len() < 12 {
+            other_warnings.push(snippet);
+        }
+    }
+
+    let mut accepted = Vec::new();
+    for (key, value) in configured {
+        if rejected_keys.contains(key) {
+            continue;
+        }
+        match check_flag(key, value, allowlist) {
+            FlagCheckResult::Allowed { .. } => accepted.push(key.clone()),
+            FlagCheckResult::Blocked { reason } | FlagCheckResult::Invalid { reason } => {
+                rejected.push((key.clone(), format!("blocked locally: {reason}")));
+            }
+        }
+    }
+
+    LogVerifyReport {
+        log_path: PathBuf::new(),
+        accepted,
+        rejected,
+        other_warnings,
+    }
+}
+
+fn truncate_line(s: &str, max_chars: usize) -> String {
+    if s.chars().count() <= max_chars {
+        return s.to_string();
+    }
+    let mut out: String = s.chars().take(max_chars.saturating_sub(3)).collect();
+    out.push_str("...");
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
     #[test]
-    fn allowlist_filters_non_lod_flags() {
-        let mut input = BTreeMap::new();
-        input.insert(
-            "DFIntCSGLevelOfDetailSwitchingDistance".to_string(),
+    fn allowlist_checks_flags_and_types() {
+        let allowlist = Allowlist::built_in();
+        assert_eq!(
+            check_flag(
+                "DFIntCSGLevelOfDetailSwitchingDistance",
+                &FlagValue::Int(250),
+                &allowlist
+            )
+            .badge(),
+            "ALLOWED"
+        );
+        assert_eq!(
+            check_flag(
+                "FIntGrassMovementReducedMotionFactor",
+                &FlagValue::Int(0),
+                &allowlist
+            )
+            .badge(),
+            "ALLOWED"
+        );
+        assert_eq!(
+            check_flag("FFlagArbitraryOverride", &FlagValue::Bool(true), &allowlist).badge(),
+            "BLOCKED"
+        );
+        assert_eq!(
+            check_flag_raw("DFIntCSGLevelOfDetailSwitchingDistance", "abc", &allowlist).badge(),
+            "INVALID"
+        );
+        assert_eq!(
+            check_flag_raw("123bad", "1", &allowlist).badge(),
+            "INVALID"
+        );
+    }
+
+    #[test]
+    fn log_scan_reports_accepted_and_rejected() {
+        let allowlist = Allowlist::built_in();
+        let mut cfg = BTreeMap::new();
+        cfg.insert(
+            "DFIntCSGLevelOfDetailSwitchingDistance".into(),
             FlagValue::Int(250),
         );
-        input.insert("FFlagArbitraryOverride".to_string(), FlagValue::Bool(true));
+        cfg.insert(
+            "FIntGrassMovementReducedMotionFactor".into(),
+            FlagValue::Int(0),
+        );
+        let log = "2026-12-27 INFO ClientAppSettings ignored FIntGrassMovementReducedMotionFactor\n\
+                   2026-12-27 WARN Unknown FFlagSomethingElse skipped\n";
 
-        let (allowed, rejected) = filter_allowlisted(&input);
-        assert_eq!(allowed.len(), 1);
-        assert!(allowed.contains_key("DFIntCSGLevelOfDetailSwitchingDistance"));
-        assert_eq!(rejected, vec!["FFlagArbitraryOverride".to_string()]);
+        let report = scan_log_for_flags(log, &cfg, &allowlist);
+        assert_eq!(
+            report.accepted,
+            vec!["DFIntCSGLevelOfDetailSwitchingDistance".to_string()]
+        );
+        assert_eq!(report.rejected.len(), 1);
+        assert_eq!(report.rejected[0].0, "FIntGrassMovementReducedMotionFactor");
+        assert_eq!(report.other_warnings.len(), 1);
     }
 }

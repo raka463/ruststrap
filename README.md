@@ -1,78 +1,38 @@
 # ruststrap
 
-A fast, lightweight, low-memory Windows Roblox bootstrapper written in Rust, inspired by Bloxstrap.
+A fast, lightweight, low-memory Windows Roblox bootstrapper written in Rust with a dual-mode architecture: headless protocol launcher for `roblox-player:` URIs and a minimalist Industrial / Swiss Utility `egui` interface.
 
-`ruststrap` applies allowlisted geometry LOD FastFlags, mirrors local asset mods, configures Windows graphics/process optimizations, launches the latest `RobloxPlayerBeta.exe` with forwarded `roblox-player:` protocol arguments, and exits immediately so it consumes zero memory while you play.
+## Modes & CLI Flags
 
-## Features
+| Command | Behavior |
+|---|---|
+| `ruststrap.exe` or `--ui` | Opens the compact `egui` control panel (Launch, Client & Flags, Network, Mods). |
+| `ruststrap.exe "roblox-player:..."` | Headless mode: applies tweaks/flags/mods, launches `RobloxPlayerBeta.exe`, sets priority, exits immediately. |
+| `--dry-run` | Logs every bootstrapper action without modifying files, registry, or launching Roblox. |
+| `--register` | Binds `HKCU\Software\Classes\roblox-player\shell\open\command` to `ruststrap.exe`. |
+| `--unregister` | Removes the `HKCU\Software\Classes\roblox-player` handler key. |
+| `--verify-flags` | Scans the newest `.log` in `%LocalAppData%\Roblox\logs` and reports accepted vs. rejected configured FastFlags. |
 
-- **Minimal dependencies**: `serde`, `toml`, `serde_json`, and `windows` (minimal `Win32_Foundation`, `Win32_Security`, `Win32_System_Registry`, and `Win32_System_Threading` features).
-- **Allowlisted FastFlags** (`src/flags.rs`): Writes only allowlisted geometry LOD switching distance flags to `<version>\ClientSettings\ClientAppSettings.json` atomically:
-  - `DFIntCSGLevelOfDetailSwitchingDistance`
-  - `DFIntCSGLevelOfDetailSwitchingDistanceL12`
-  - `DFIntCSGLevelOfDetailSwitchingDistanceL23`
-  - `DFIntCSGLevelOfDetailSwitchingDistanceL34`
-- **Mod Mirroring** (`src/mods.rs`): Recursively mirrors files from `./mods` into the active Roblox version folder, skipping files that are already up to date.
-- **System Optimizer** (`src/optimizer.rs`):
-  - Sets `GpuPreference=2;` in `HKCU\Software\Microsoft\DirectX\UserGpuPreferences` (High Performance GPU).
-  - Disables Fullscreen Optimizations via `HKCU\Software\Microsoft\Windows NT\CurrentVersion\AppCompatFlags\Layers` (preserving existing flags).
-  - Sets spawned `RobloxPlayerBeta.exe` process priority to `Normal`, `AboveNormal`, or `High`.
-  - Updates `FramerateCap` in `%LocalAppData%\Roblox\GlobalBasicSettings_13.xml`.
-- **Protocol Forwarding** (`src/roblox.rs`): Locates the newest `RobloxPlayerBeta.exe` in `%LocalAppData%\Roblox\Versions` by modification timestamp and forwards `roblox-player:` CLI arguments.
+## Modules
 
-## Project Structure
+- `src/config.rs` — Reads and atomically saves `config.toml` (GPU, FSO, priority `Normal`/`AboveNormal`/`High`, FPS cap, mods, flags).
+- `src/roblox.rs` — Finds the newest `RobloxPlayerBeta.exe` under `%LocalAppData%\Roblox\Versions` (skipping folders containing `RobloxStudioBeta.exe`), manages URI registration, and forwards launch args.
+- `src/flags.rs` — Strict allowlist (`DFIntCSGLevelOfDetailSwitchingDistance*`, `FIntGrassMovementReducedMotionFactor`) with optional `allowlist.json` override (JSON string array), `check_flag` (`Allowed`/`Blocked`/`Invalid`), atomic `ClientAppSettings.json` writes, and Roblox log verification.
+- `src/mods.rs` — Recursively mirrors `./mods` into the active Roblox version directory (skipping up-to-date files).
+- `src/optimizer.rs` — Sets `GpuPreference=2;`, disables Fullscreen Optimizations (preserving existing `AppCompatFlags\Layers`), sets process priority (never `Realtime`), and updates `FramerateCap` in `%LocalAppData%\Roblox\GlobalBasicSettings_13.xml`.
+- `src/network.rs` — Background read-only probes (DNS lookup, 5-sample TCP latency/jitter to `www.roblox.com:443` and `assetgame.roblox.com:443`, active adapter/link speed, TCP auto-tuning/RSS, Firewall rule) plus opt-in actions with DNS backup/revert (UAC prompted only on click).
+- `src/ui.rs` — Matte `#0E0E10` Industrial / Swiss Utility `egui` UI with `modern-egui` + `egui-phosphor`.
 
-```text
-ruststrap/
-├── Cargo.toml
-├── config.toml
-├── src/
-│   ├── main.rs        # Bootstrapper entrypoint
-│   ├── config.rs      # config.toml loading and defaults
-│   ├── roblox.rs      # Roblox version discovery and process launch
-│   ├── flags.rs       # Allowlisted ClientAppSettings.json writer
-│   ├── mods.rs        # Recursive ./mods mirroring
-│   └── optimizer.rs   # Registry, priority, and XML FPS cap optimizations
-└── mods/              # Optional user asset overrides (ignored by git)
-```
-
-## Configuration
-
-Place `config.toml` next to `ruststrap.exe` (or in the current working directory):
-
-```toml
-[mods]
-enabled = true
-dir = "mods"
-
-[optimizer]
-high_performance_gpu = true
-disable_fullscreen_optimizations = true
-process_priority = "above_normal" # "normal" | "above_normal" | "high"
-fps_cap = 240
-
-[flags]
-DFIntCSGLevelOfDetailSwitchingDistance = 250
-DFIntCSGLevelOfDetailSwitchingDistanceL12 = 500
-DFIntCSGLevelOfDetailSwitchingDistanceL23 = 750
-DFIntCSGLevelOfDetailSwitchingDistanceL34 = 1000
-```
-
-Any flag key outside the geometry LOD allowlist is ignored with a warning.
-
-## Building
+## Build & Test
 
 ```powershell
 cargo check
+cargo test
 cargo build --release
 ```
 
-The release profile optimizes for small binary size and fast startup (`opt-level = "z"`, fat LTO, single codegen unit, `panic = "abort"`, stripped symbols).
+## Notes
 
-## Usage
-
-```powershell
-.\target\release\ruststrap.exe "roblox-player:1+launchmode:play+..."
-```
-
-Or run without arguments to launch the Roblox desktop app directly.
+- Running `cargo check` inside restricted environments may require loading MSVC `vcvars64.bat`.
+- `network.rs` never disables TCP auto-tuning; it only warns and offers to restore `normal` if currently disabled.
+- Optional `allowlist.json` placed next to `config.toml` (or cwd) overrides the built-in FastFlag allowlist.

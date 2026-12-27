@@ -10,6 +10,11 @@
 /mods/
 config.local.toml
 
+# Local agent skills
+.agents/
+skills/
+skills-lock.json
+
 # Editor / OS metadata
 .vscode/
 .idea/
