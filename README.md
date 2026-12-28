@@ -1,3 +1,7 @@
+<p align="center">
+  <img src="assets/icon.png" width="88" alt="ruststrap icon" />
+</p>
+
 # ruststrap
 
 A fast, lightweight, low-memory Windows Roblox bootstrapper written in Rust with a dual-mode architecture: headless protocol launcher for `roblox-player:` URIs and a minimalist Industrial / Swiss Utility `egui` interface.
