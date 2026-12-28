@@ -115,7 +115,8 @@ pub fn has_protocol_uri(args: &[String]) -> bool {
         .any(|arg| arg.len() >= 14 && arg[..14].eq_ignore_ascii_case("roblox-player:"))
 }
 
-/// Binds `HKCU\Software\Classes\roblox-player\shell\open\command` to the current `ruststrap.exe`.
+/// Binds `HKCU\Software\Classes\roblox-player\shell\open\command` to the current `ruststrap.exe`
+/// and registers the `ruststrap` toast AUM_ID (best-effort).
 #[cfg(windows)]
 pub fn register_protocol_handler() -> Result<String, String> {
     let exe = env::current_exe().map_err(|e| format!("failed to locate current exe: {e}"))?;
@@ -123,6 +124,7 @@ pub fn register_protocol_handler() -> Result<String, String> {
     optimizer::reg_set_sz(PROTOCOL_KEY, None, "URL:Roblox Protocol")?;
     optimizer::reg_set_sz(PROTOCOL_KEY, Some("URL Protocol"), "")?;
     optimizer::reg_set_sz(PROTOCOL_CMD_KEY, None, &command)?;
+    let _ = crate::watcher::register_toast_aum_id();
     Ok(command)
 }
 
@@ -131,9 +133,10 @@ pub fn register_protocol_handler() -> Result<String, String> {
     Err("only supported on Windows".to_string())
 }
 
-/// Removes `HKCU\Software\Classes\roblox-player` handler registration.
+/// Removes `HKCU\Software\Classes\roblox-player` handler registration and toast AUM_ID.
 #[cfg(windows)]
 pub fn unregister_protocol_handler() -> Result<(), String> {
+    let _ = crate::watcher::unregister_toast_aum_id();
     optimizer::reg_delete_tree(PROTOCOL_KEY)
 }
 

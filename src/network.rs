@@ -354,14 +354,16 @@ fn ensure_dns_backup(adapter: &str, backup_path: &Path) -> Result<(), String> {
          @{{ was_dhcp = $dhcp; servers = @($ips) }} | ConvertTo-Json -Compress"
     );
     let raw = run_hidden("powershell", &["-NoProfile", "-Command", &script])
-        .unwrap_or_else(|| r#"{"was_dhcp":true,"servers":[]}"#.into());
-    let backup: AdapterDnsBackup = serde_json::from_str(raw.trim()).unwrap_or(AdapterDnsBackup {
-        was_dhcp: true,
-        servers: Vec::new(),
-    });
+        .ok_or_else(|| "failed to read current DNS settings; no changes made".to_string())?;
+    let backup = parse_dns_backup(&raw)?;
     map.insert(adapter.to_string(), backup);
     save_backups(backup_path, &map);
     Ok(())
+}
+
+fn parse_dns_backup(raw: &str) -> Result<AdapterDnsBackup, String> {
+    serde_json::from_str(raw.trim())
+        .map_err(|e| format!("failed to parse current DNS settings; no changes made: {e}"))
 }
 
 fn load_backups(path: &Path) -> BTreeMap<String, AdapterDnsBackup> {
@@ -410,6 +412,13 @@ fn run_elevated_cmd(_command_line: &str) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn rejects_unreadable_dns_backup_instead_of_assuming_dhcp() {
+        assert!(parse_dns_backup("").is_err());
+        assert!(parse_dns_backup("not json").is_err());
+        assert!(parse_dns_backup(r#"{"was_dhcp":true,"servers":[]}"#).is_ok());
+    }
 
     #[test]
     fn parses_tcp_global_state() {

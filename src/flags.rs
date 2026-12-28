@@ -12,6 +12,7 @@ pub const DEFAULT_ALLOWED_FLAGS: &[&str] = &[
     "DFIntCSGLevelOfDetailSwitchingDistanceL23",
     "DFIntCSGLevelOfDetailSwitchingDistanceL34",
     "FIntGrassMovementReducedMotionFactor",
+    "DFFlagDisableDPIScale",
 ];
 
 /// Source used to build the active [`Allowlist`].
@@ -483,6 +484,43 @@ mod tests {
             check_flag_raw("123bad", "1", &allowlist).badge(),
             "INVALID"
         );
+    }
+
+    #[test]
+    fn allowlist_validator_accepts_dpi_flag_and_blocks_restricted_flags() {
+        let allowlist = Allowlist::built_in();
+        assert_eq!(
+            check_flag("DFFlagDisableDPIScale", &FlagValue::Bool(true), &allowlist).badge(),
+            "ALLOWED"
+        );
+        assert_eq!(
+            check_flag_raw("DFFlagDisableDPIScale", "true", &allowlist).badge(),
+            "ALLOWED"
+        );
+        // Restricted / risky flags must never be accepted or written.
+        assert_eq!(
+            check_flag("DFIntTaskSchedulerTargetFps", &FlagValue::Int(240), &allowlist).badge(),
+            "BLOCKED"
+        );
+        assert_eq!(
+            check_flag(
+                "FStringDebugGraphicsPreferredGPUName",
+                &FlagValue::String("NVIDIA".into()),
+                &allowlist
+            )
+            .badge(),
+            "BLOCKED"
+        );
+
+        // Non-allowlisted entries are stripped from the write set.
+        let mut flags = BTreeMap::new();
+        flags.insert("DFFlagDisableDPIScale".into(), FlagValue::Bool(true));
+        flags.insert("DFIntTaskSchedulerTargetFps".into(), FlagValue::Int(240));
+        flags.insert("FStringDebugGraphicsPreferredGPUName".into(), FlagValue::String("x".into()));
+        let (allowed, rejected) = filter_allowlisted(&flags, &allowlist);
+        assert_eq!(allowed.len(), 1);
+        assert!(allowed.contains_key("DFFlagDisableDPIScale"));
+        assert_eq!(rejected.len(), 2);
     }
 
     #[test]

@@ -10,10 +10,12 @@
 /mods/
 config.local.toml
 
-# Local agent skills
+# Local agent skills & config (contains local API key)
 .agents/
 skills/
 skills-lock.json
+opencode.json
+opencode.jsonc
 
 # Editor / OS metadata
 .vscode/
