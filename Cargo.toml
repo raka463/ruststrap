@@ -35,6 +35,9 @@ windows = { version = "0.62", features = [
 ] }
 winrt-toast-reborn = { version = "0.3.8", default-features = false }
 
+[target.'cfg(windows)'.build-dependencies]
+winres = "0.1"
+
 [profile.dev]
 debug = 1
 

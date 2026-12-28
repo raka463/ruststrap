@@ -32,6 +32,7 @@ use tray_icon::{Icon, MouseButton, MouseButtonState, TrayIcon, TrayIconBuilder, 
 const RADIUS: CornerRadius = CornerRadius::same(2);
 const WINDOW_TITLE: &str = "ruststrap";
 const DEFAULT_TITLE: &str = "ruststrap";
+const APP_ICON_PNG: &[u8] = include_bytes!("../assets/icon.png");
 const SPACING_S: f32 = 8.0;
 const SPACING_M: f32 = 12.0;
 const SPACING_L: f32 = 16.0;
@@ -282,13 +283,17 @@ pub fn run_gui(config_path: PathBuf, open_minimized: bool) -> eframe::Result {
     let min_w = MIN_WINDOW_WIDTH.min(bounds.width).max(480.0);
     let min_h = MIN_WINDOW_HEIGHT.min(bounds.height).max(320.0);
 
+    let mut viewport = egui::ViewportBuilder::default()
+        .with_title(WINDOW_TITLE)
+        .with_inner_size([bounds.width, bounds.height])
+        .with_min_inner_size([min_w, min_h])
+        .with_position([bounds.x, bounds.y]);
+    if let Some(icon) = app_icon_data() {
+        viewport = viewport.with_icon(icon);
+    }
     let options = eframe::NativeOptions {
         renderer: eframe::Renderer::Glow,
-        viewport: egui::ViewportBuilder::default()
-            .with_title(WINDOW_TITLE)
-            .with_inner_size([bounds.width, bounds.height])
-            .with_min_inner_size([min_w, min_h])
-            .with_position([bounds.x, bounds.y]),
+        viewport,
         ..Default::default()
     };
 
@@ -4121,7 +4126,7 @@ fn build_tray_icon(lang: Language) -> (Option<TrayIcon>, TrayMenuIds) {
 
     let _ = menu.append_items(&[&item_open, &item_play, &item_quit]);
 
-    let tray = generate_tray_rgba_icon().and_then(|icon| {
+    let tray = load_tray_icon().and_then(|icon| {
         TrayIconBuilder::new()
             .with_menu(Box::new(menu))
             .with_menu_on_left_click(false)
@@ -4134,40 +4139,15 @@ fn build_tray_icon(lang: Language) -> (Option<TrayIcon>, TrayMenuIds) {
     (tray, ids)
 }
 
-/// Generates a crisp 32x32 RGBA tray icon (#0E0E10 matte background with #D99A26 amber mark).
-fn generate_tray_rgba_icon() -> Option<Icon> {
-    const W: usize = 32;
-    const H: usize = 32;
-    let mut rgba = vec![0u8; W * H * 4];
+/// Decodes the bundled application icon for the window and tray.
+fn app_icon_data() -> Option<egui::IconData> {
+    eframe::icon_data::from_png_bytes(APP_ICON_PNG).ok()
+}
 
-    let bg = [0x0Eu8, 0x0E, 0x10, 0xFF];
-    let border = [0x2Au8, 0x2A, 0x30, 0xFF];
-    let amber = [0xD9u8, 0x9A, 0x26, 0xFF];
-
-    for y in 0..H {
-        for x in 0..W {
-            let idx = (y * W + x) * 4;
-            let is_border = x == 0 || y == 0 || x == W - 1 || y == H - 1;
-            // Geometric "R" / chevron mark in center
-            let in_stem = (9..=13).contains(&x) && (7..=24).contains(&y);
-            let in_top_bar = (9..=21).contains(&x) && (7..=11).contains(&y);
-            let in_mid_bar = (9..=20).contains(&x) && (14..=17).contains(&y);
-            let in_right_top = (18..=22).contains(&x) && (8..=16).contains(&y);
-            let in_leg =
-                x >= 15 && x <= 22 && y >= 17 && y <= 24 && (x as isize - y as isize).abs() <= 2;
-
-            let px = if in_stem || in_top_bar || in_mid_bar || in_right_top || in_leg {
-                amber
-            } else if is_border {
-                border
-            } else {
-                bg
-            };
-            rgba[idx..idx + 4].copy_from_slice(&px);
-        }
-    }
-
-    Icon::from_rgba(rgba, W as u32, H as u32).ok()
+/// Reuses the bundled application icon as the system tray image.
+fn load_tray_icon() -> Option<Icon> {
+    let data = app_icon_data()?;
+    Icon::from_rgba(data.rgba, data.width, data.height).ok()
 }
 
 #[cfg(test)]
