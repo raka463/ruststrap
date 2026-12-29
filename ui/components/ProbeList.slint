@@ -1,0 +1,23 @@
+import { Theme, ProbeRow } from "../theme.slint";
+import { AnimatedBar } from "StatusPulse.slint";
+
+export component ProbeList inherits Rectangle {
+    in property <[ProbeRow]> rows;
+    height: content.preferred-height;
+    background: transparent;
+
+    content := VerticalLayout {
+        spacing: Theme.space-s;
+        for row in root.rows : VerticalLayout {
+            spacing: 4px;
+            HorizontalLayout {
+                spacing: Theme.space-s;
+                Text { text: row.target; color: Theme.text; font-size: Theme.font-small; font-family: "Consolas"; horizontal-stretch: 1; }
+                Text { text: "avg " + row.average; color: Theme.text; font-size: 11px; font-family: "Consolas"; }
+                Text { text: "jitter " + row.jitter; color: Theme.muted; font-size: 11px; font-family: "Consolas"; }
+                Text { text: "fail " + row.failures; color: row.failures == "0" ? Theme.ok : Theme.err; font-size: 11px; font-family: "Consolas"; }
+            }
+            AnimatedBar { value: row.progress; tone: Theme.accent; }
+        }
+    }
+}

@@ -54,6 +54,7 @@ pub enum ThemeMode {
     #[default]
     Dark,
     Light,
+    Amoled,
 }
 
 /// Lightweight accent choice for the native egui palette.
@@ -327,6 +328,9 @@ pub struct Config {
     pub ui_density: UiDensity,
     /// Uses stronger card borders for high-contrast layouts.
     pub crisp_borders: bool,
+    /// Disables Slint transitions, reveals, and the live status pulse.
+    #[serde(default)]
+    pub reduce_animations: bool,
     pub first_run_complete: bool,
     #[serde(default = "default_true")]
     pub close_to_tray: bool,
@@ -353,6 +357,7 @@ impl Default for Config {
             ui_scale: 1.0,
             ui_density: UiDensity::Standard,
             crisp_borders: false,
+            reduce_animations: false,
             first_run_complete: false,
             close_to_tray: true,
             launch_minimized_to_tray: false,

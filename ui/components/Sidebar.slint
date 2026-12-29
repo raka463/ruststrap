@@ -1,0 +1,131 @@
+import { Theme } from "../theme.slint";
+import { IconBadge } from "IconBadge.slint";
+import { StatusPulse } from "StatusPulse.slint";
+
+component NavItem inherits Rectangle {
+    in property <string> label: "";
+    in property <string> glyph: "•";
+    in property <bool> active: false;
+    callback clicked();
+
+    height: 40px;
+    border-radius: 8px;
+    background: root.active ? Theme.surface-alt : transparent;
+
+    animate background {
+        duration: Theme.reduce-animations || !Theme.animations-active ? 0ms : 150ms;
+        easing: ease-out;
+    }
+
+    ta := TouchArea { clicked => { root.clicked(); } }
+
+    HorizontalLayout {
+        padding-left: Theme.space-s;
+        padding-right: Theme.space-s;
+        spacing: Theme.space-s;
+        IconBadge { glyph: root.glyph; active: root.active; }
+        Text {
+            text: root.label;
+            color: root.active ? Theme.text : Theme.muted;
+            font-size: Theme.font-body;
+            font-weight: root.active ? 700 : 500;
+            vertical-alignment: center;
+            horizontal-stretch: 1;
+        }
+    }
+
+    states [
+        hover when ta.has-hover && !root.active: {
+            background: Theme.surface-alt;
+        }
+    ]
+}
+
+export component Sidebar inherits Rectangle {
+    in property <int> current-view: 0;
+    in property <string> version-text: "";
+    in property <string> app-version: "0.1.0";
+    in property <bool> roblox-running: false;
+    in property <string> footer-text: "";
+    in property <int> footer-tone: 0;
+    in property <string> nav-home: "Home";
+    in property <string> nav-perf: "Performance";
+    in property <string> nav-network: "Network";
+    in property <string> nav-storage: "Storage";
+    in property <string> nav-settings: "Settings";
+    callback navigate(string);
+
+    width: 208px;
+    background: Theme.surface;
+
+    Rectangle {
+        width: 1px;
+        height: 100%;
+        x: parent.width - 1px;
+        background: Theme.border;
+    }
+
+    Rectangle {
+        width: 4px;
+        height: 40px;
+        x: 0px;
+        y: 66px + root.current-view * 48px;
+        border-radius: 2px;
+        background: Theme.accent;
+
+        animate y {
+            duration: Theme.reduce-animations || !Theme.animations-active ? 0ms : 200ms;
+            easing: ease-out;
+        }
+    }
+
+    VerticalLayout {
+        padding: Theme.space-m;
+        spacing: Theme.space-s;
+
+        HorizontalLayout {
+            height: 42px;
+            spacing: Theme.space-s;
+            IconBadge { glyph: "R"; active: true; }
+            VerticalLayout {
+                spacing: 0px;
+                alignment: center;
+                Text { text: "RUSTSTRAP"; color: Theme.text; font-size: Theme.font-title; font-weight: 700; }
+                Text { text: "native Slint · v" + root.app-version; color: Theme.muted; font-size: 10px; }
+            }
+        }
+
+        Rectangle { height: Theme.space-s; background: transparent; }
+
+        NavItem { label: root.nav-home; active: root.current-view == 0; glyph: "H"; clicked => { root.navigate("home"); } }
+        NavItem { label: root.nav-perf; active: root.current-view == 1; glyph: "P"; clicked => { root.navigate("perf"); } }
+        NavItem { label: root.nav-network; active: root.current-view == 2; glyph: "N"; clicked => { root.navigate("network"); } }
+        NavItem { label: root.nav-storage; active: root.current-view == 3; glyph: "S"; clicked => { root.navigate("storage"); } }
+        NavItem { label: root.nav-settings; active: root.current-view == 4; glyph: "G"; clicked => { root.navigate("settings"); } }
+
+        VerticalLayout {
+            vertical-stretch: 1;
+            alignment: end;
+            spacing: Theme.space-s;
+            Text {
+                text: "● " + root.footer-text;
+                color: root.footer-tone == 1 ? Theme.ok : root.footer-tone == 2 ? Theme.warn : root.footer-tone == 3 ? Theme.err : Theme.muted;
+                font-size: 10px;
+                font-family: "Consolas";
+                wrap: word-wrap;
+                max-height: 30px;
+            }
+            HorizontalLayout {
+                spacing: Theme.space-s;
+                height: 24px;
+                StatusPulse { active: root.roblox-running; tone: Theme.ok; }
+                Text {
+                    text: root.roblox-running ? "Roblox running" : "Roblox idle";
+                    color: root.roblox-running ? Theme.ok : Theme.muted;
+                    font-size: Theme.font-small;
+                    vertical-alignment: center;
+                }
+            }
+        }
+    }
+}

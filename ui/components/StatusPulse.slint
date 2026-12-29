@@ -1,0 +1,77 @@
+import { Theme } from "../theme.slint";
+
+export component StatusPulse inherits Rectangle {
+    in property <bool> active: false;
+    in property <color> tone: Theme.ok;
+    property <int> phase: 0;
+
+    width: 12px;
+    height: 12px;
+    background: transparent;
+
+    Timer {
+        interval: 900ms;
+        running: root.active && Theme.animations-active && !Theme.reduce-animations;
+        triggered => { root.phase = root.phase == 0 ? 1 : 0; }
+    }
+
+    Rectangle {
+        width: 9px;
+        height: 9px;
+        x: 1.5px;
+        y: 1.5px;
+        border-radius: 5px;
+        background: root.tone;
+        opacity: root.active ? (root.phase == 1 ? 0.55 : 1.0) : 0.45;
+
+        animate opacity {
+            duration: Theme.reduce-animations || !Theme.animations-active ? 0ms : 700ms;
+            easing: ease-in-out;
+        }
+    }
+}
+
+export component AnimatedBar inherits Rectangle {
+    in property <float> value: 0.0;
+    in property <color> tone: Theme.accent;
+
+    height: 8px;
+    border-radius: 4px;
+    background: Theme.surface-alt;
+    clip: true;
+
+    Rectangle {
+        height: parent.height;
+        width: parent.width * clamp(root.value, 0.0, 1.0);
+        border-radius: 4px;
+        background: root.tone;
+
+        animate width {
+            duration: Theme.reduce-animations || !Theme.animations-active ? 0ms : 300ms;
+            easing: ease-out;
+        }
+    }
+}
+
+export component Sparkline inherits Rectangle {
+    in property <[float]> values;
+    in property <color> tone: Theme.accent;
+    height: 42px;
+    background: Theme.surface-alt;
+    border-radius: 8px;
+    border-width: 1px;
+    border-color: Theme.border;
+
+    // Lightweight bars render the recent trend without retained bitmap assets.
+    HorizontalLayout {
+        padding: 6px;
+        spacing: 2px;
+        alignment: end;
+        for value in root.values : Rectangle {
+            horizontal-stretch: 1;
+            height: max(2px, parent.height * clamp(value, 0.05, 1.0));
+            border-radius: 2px;
+            background: root.tone;
+        }
+    }
+}

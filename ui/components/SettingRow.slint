@@ -1,0 +1,168 @@
+﻿import { Theme, UiRow } from "../theme.slint";
+import { AppButton } from "AppButton.slint";
+import { ToggleSwitch } from "ToggleSwitch.slint";
+import { InputField } from "InputField.slint";
+
+export component SettingRow inherits Rectangle {
+    in property <UiRow> data;
+    callback row-event(string, string, string);
+
+    height: max(Theme.row-min-h, content.preferred-height + Theme.space-m);
+    background: transparent;
+    border-width: 0px;
+    border-color: Theme.border;
+
+    content := HorizontalLayout {
+        padding-left: Theme.space-s;
+        padding-right: Theme.space-s;
+        spacing: Theme.space-m;
+
+        VerticalLayout {
+            horizontal-stretch: 1;
+            vertical-stretch: 0;
+            alignment: start;
+            spacing: 2px;
+
+            Text {
+                text: root.data.title;
+                color: root.data.enabled ? Theme.text : Theme.muted;
+                font-size: Theme.font-body;
+                font-weight: 600;
+                wrap: word-wrap;
+                horizontal-stretch: 1;
+            }
+            Text {
+                text: root.data.description;
+                color: Theme.muted;
+                font-size: Theme.font-small;
+                wrap: word-wrap;
+                horizontal-stretch: 1;
+            }
+            HorizontalLayout {
+                spacing: Theme.space-xs;
+                height: 16px;
+                Text {
+                    text: root.data.impact;
+                    color: Theme.accent;
+                    font-size: 10px;
+                    font-weight: 700;
+                    cross-axis-self-alignment: center;
+                }
+                Text {
+                    text: "· " + root.data.badge;
+                    color: root.data.badge == "Safe read-only" ? Theme.muted : Theme.ok;
+                    font-size: 10px;
+                    font-weight: 600;
+                    cross-axis-self-alignment: center;
+                }
+                if root.data.accent : Text {
+                    text: "●";
+                    color: Theme.accent;
+                    font-size: 9px;
+                    cross-axis-self-alignment: center;
+                }
+            }
+        }
+
+        // Toggle
+        if root.data.control == 0 : ToggleSwitch {
+            checked: root.data.value-bool;
+            enabled: root.data.enabled;
+            cross-axis-self-alignment: center;
+            toggled => { root.row-event("toggle", root.data.id, ""); }
+        }
+
+        // Choice button
+        if root.data.control == 1 : AppButton {
+            text: root.data.value-display;
+            kind: 1;
+            enabled: root.data.enabled;
+            min-width: 150px;
+            cross-axis-self-alignment: center;
+            clicked => { root.row-event("click", root.data.id, ""); }
+        }
+
+        // Text input (+ optional Apply)
+        if root.data.control == 2 : HorizontalLayout {
+            spacing: Theme.space-xs;
+            alignment: end;
+            cross-axis-self-alignment: center;
+            InputField {
+                value: root.data.value-text;
+                placeholder: root.data.action-label;
+                enabled: root.data.enabled;
+                width: 220px;
+                edited(text) => { root.row-event("text", root.data.id, text); }
+                accepted(text) => { root.row-event("apply-text", root.data.id, text); }
+            }
+            if root.data.action-label != "filter" : AppButton {
+                text: root.data.action-label == "" ? "Apply" : root.data.action-label;
+                kind: 1;
+                enabled: root.data.enabled;
+                clicked => { root.row-event("click", root.data.id, ""); }
+            }
+        }
+
+        // Number
+        if root.data.control == 3 : HorizontalLayout {
+            spacing: Theme.space-xs;
+            alignment: end;
+            cross-axis-self-alignment: center;
+            AppButton {
+                text: "−";
+                kind: 1;
+                enabled: root.data.enabled;
+                min-width: 34px;
+                clicked => { root.row-event("dec", root.data.id, ""); }
+            }
+            Text {
+                text: root.data.value-display;
+                color: Theme.text;
+                font-size: Theme.font-body;
+                font-family: "Consolas";
+                font-weight: 600;
+                min-width: 76px;
+                horizontal-alignment: center;
+                cross-axis-self-alignment: center;
+            }
+            AppButton {
+                text: "+";
+                kind: 1;
+                enabled: root.data.enabled;
+                min-width: 34px;
+                clicked => { root.row-event("inc", root.data.id, ""); }
+            }
+        }
+
+        // Action
+        if root.data.control == 4 : AppButton {
+            text: root.data.action-label;
+            kind: root.data.accent ? 0 : 1;
+            enabled: root.data.enabled;
+            cross-axis-self-alignment: center;
+            clicked => { root.row-event("click", root.data.id, ""); }
+        }
+
+        // Info
+        if root.data.control == 5 : Text {
+            text: root.data.value-display;
+            color: Theme.text;
+            font-size: Theme.font-body;
+            font-family: "Consolas";
+            horizontal-alignment: right;
+            cross-axis-self-alignment: center;
+            max-width: 320px;
+            wrap: word-wrap;
+        }
+    }
+
+    Rectangle {
+        y: parent.height - 1px;
+        height: 1px;
+        width: parent.width;
+        background: Theme.border;
+        opacity: 0.55;
+    }
+}
+
+

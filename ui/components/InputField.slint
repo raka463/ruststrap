@@ -1,0 +1,49 @@
+import { Theme } from "../theme.slint";
+
+export component InputField inherits Rectangle {
+    in property <string> value: "";
+    in property <string> placeholder: "";
+    in property <bool> enabled: true;
+    callback edited(string);
+    callback accepted(string);
+
+    height: Theme.control-h;
+    min-width: 120px;
+    border-radius: 7px;
+    border-width: 1px;
+    border-color: input.has-focus ? Theme.accent : Theme.border;
+    background: Theme.surface-alt;
+    opacity: root.enabled ? 1.0 : 0.55;
+
+    animate border-color {
+        duration: Theme.reduce-animations || !Theme.animations-active ? 0ms : 120ms;
+        easing: ease-out;
+    }
+
+    input := TextInput {
+        x: Theme.space-s;
+        y: 0px;
+        width: parent.width - Theme.space-s * 2;
+        height: parent.height;
+        text: root.value;
+        enabled: root.enabled;
+        single-line: true;
+        color: Theme.text;
+        font-size: Theme.font-body;
+        font-family: "Consolas";
+        selection-background-color: Theme.accent;
+        selection-foreground-color: Theme.on-accent;
+        edited => { root.edited(input.text); }
+        accepted => { root.accepted(input.text); }
+    }
+
+    if root.value == "" && !input.has-focus : Text {
+        x: Theme.space-s;
+        y: 0px;
+        height: parent.height;
+        text: root.placeholder;
+        color: Theme.muted;
+        font-size: Theme.font-body;
+        vertical-alignment: center;
+    }
+}

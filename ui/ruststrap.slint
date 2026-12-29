@@ -1,0 +1,308 @@
+import { Theme, UiRow, InfoChip, HistoryRow, CleanRow, ProbeRow, FlagRow } from "theme.slint";
+export { Theme } from "theme.slint";
+import { Sidebar } from "components/Sidebar.slint";
+import { Card, Reveal } from "components/Card.slint";
+import { StatusPulse } from "components/StatusPulse.slint";
+import { HomeView } from "views/HomeView.slint";
+import { PerformanceView } from "views/PerformanceView.slint";
+import { NetworkView } from "views/NetworkView.slint";
+import { StorageView } from "views/StorageView.slint";
+import { SettingsView } from "views/SettingsView.slint";
+import { OnboardingView } from "views/OnboardingView.slint";
+
+export component AppWindow inherits Window {
+    title: "ruststrap";
+    width: 1080px;
+    height: 700px;
+    background: Theme.bg;
+    icon: root.app-icon;
+    default-font-family: "Segoe UI";
+    default-font-size: Theme.font-body;
+
+    in-out property <image> app-icon;
+
+    in-out property <bool> first-run-complete: false;
+    in-out property <int> current-view: 0;
+    in-out property <int> onboarding-step: 0;
+    in-out property <string> view-title: "Home";
+    in-out property <string> version-text: "0.1.0";
+    in-out property <string> app-version-text: "0.1.0";
+    in-out property <string> uri-text: "LINK: OFF";
+    in-out property <bool> uri-registered: false;
+    in-out property <string> config-path-text: "";
+    in-out property <string> footer-status: "";
+    
+    in-out property <int> status-tone: 0;
+    in-out property <bool> roblox-running: false;
+    in-out property <bool> install-found: false;
+    in-out property <string> install-error: "";
+    in-out property <bool> net-busy: false;
+    in-out property <bool> action-busy: false;
+
+    in-out property <string> hero-title: "ruststrap";
+    in-out property <string> hero-subtitle: "";
+    in-out property <string> recent-title: "RECENT GAMES";
+    in-out property <string> recent-empty: "No recent games yet";
+    in-out property <string> output-title: "LAUNCH OUTPUT";
+    in-out property <string> flags-title: "ALLOWLISTED FLAGS";
+    in-out property <string> verify-title: "LAST LOG CHECK";
+    in-out property <string> history-title: "SESSION HISTORY";
+    in-out property <string> history-empty: "No sessions yet";
+    in-out property <string> watcher-log-title: "WATCHER LOG";
+    in-out property <string> cleaner-title: "CLEANUP TARGETS";
+    in-out property <string> connection-title: "CONNECTION TEST";
+    in-out property <string> filter-text: "";
+    in-out property <string> filter-hint: "Filter by region, place ID, or IP";
+    in-out property <string> nav-home: "Home";
+    in-out property <string> nav-perf: "Performance";
+    in-out property <string> nav-network: "Network";
+    in-out property <string> nav-storage: "Storage";
+    in-out property <string> nav-settings: "Settings";
+    in-out property <string> onboarding-step-label: "01 WELCOME";
+    in-out property <string> onboarding-heading: "WELCOME";
+    in-out property <string> back-label: "Back";
+    in-out property <string> next-label: "Next";
+    in-out property <string> finish-label: "Get Started";
+
+    in-out property <[InfoChip]> chips;
+    in-out property <[UiRow]> home-rows;
+    in-out property <[UiRow]> perf-rows;
+    in-out property <[UiRow]> network-rows;
+    in-out property <[UiRow]> storage-rows;
+    in-out property <[UiRow]> settings-rows;
+    in-out property <[UiRow]> onboarding-rows;
+    in-out property <[HistoryRow]> recent-games;
+    in-out property <[HistoryRow]> history-rows;
+    in-out property <[CleanRow]> cleaner-rows;
+    in-out property <[ProbeRow]> probe-rows;
+    in-out property <[FlagRow]> flag-rows;
+    in-out property <[string]> launch-log;
+    in-out property <[string]> watcher-log;
+    in-out property <[string]> diag-lines;
+    in-out property <[string]> verify-lines;
+    in-out property <float> cleaner-max-bytes: 1.0;
+
+    callback ui-event(string, string, string);
+    callback launch-requested(bool);
+    callback filter-edited(string);
+
+    Rectangle {
+        width: 100%;
+        height: 100%;
+        background: Theme.bg;
+
+        if root.first-run-complete : Rectangle {
+            width: 100%;
+            height: 100%;
+            background: Theme.bg;
+
+            HorizontalLayout {
+                spacing: 0px;
+
+                Sidebar {
+                    current-view: root.current-view;
+                    version-text: root.version-text;
+                    app-version: root.app-version-text;
+                    roblox-running: root.roblox-running;
+                    footer-text: root.footer-status;
+                    footer-tone: root.status-tone;
+                    nav-home: root.nav-home;
+                    nav-perf: root.nav-perf;
+                    nav-network: root.nav-network;
+                    nav-storage: root.nav-storage;
+                    nav-settings: root.nav-settings;
+                    navigate(id) => { root.ui-event("nav", id, ""); }
+                }
+
+                VerticalLayout {
+                    horizontal-stretch: 1;
+                    spacing: 0px;
+
+                    // Top bar
+                    Rectangle {
+                        height: 54px;
+                        background: Theme.surface;
+                        border-width: 0px;
+                        Rectangle {
+                            y: parent.height - 1px;
+                            height: 1px;
+                            width: parent.width;
+                            background: Theme.border;
+                        }
+
+                        HorizontalLayout {
+                            padding-left: Theme.space-l;
+                            padding-right: Theme.space-l;
+                            spacing: Theme.space-m;
+                            Text {
+                                text: root.view-title;
+                                color: Theme.text;
+                                font-size: Theme.font-title;
+                                font-weight: 700;
+                                vertical-alignment: center;
+                                horizontal-stretch: 1;
+                            }
+                            StatusPulse {
+                                active: root.roblox-running;
+                                tone: Theme.ok;
+                            }
+                            Text {
+                                text: root.roblox-running ? "Roblox running" : "Roblox idle";
+                                color: root.roblox-running ? Theme.ok : Theme.muted;
+                                font-size: Theme.font-small;
+                                font-weight: 600;
+                                vertical-alignment: center;
+                            }
+                            Text {
+                                text: root.install-found ? ("Player " + root.version-text) : "Roblox not found";
+                                color: Theme.muted;
+                                font-size: Theme.font-small;
+                                font-family: "Consolas";
+                                vertical-alignment: center;
+                            }
+                        }
+                    }
+
+                    // View area
+                    Rectangle {
+                        vertical-stretch: 1;
+                        background: Theme.bg;
+                        clip: true;
+
+                        if root.current-view == 0 : Reveal {
+                            HomeView {
+                                width: 100%;
+                                height: 100%;
+                                roblox-running: root.roblox-running;
+                                install-found: root.install-found;
+                                install-error: root.install-error;
+                                chips: root.chips;
+                                rows: root.home-rows;
+                                recent: root.recent-games;
+                                launch-log: root.launch-log;
+                                hero-title: root.hero-title;
+                                hero-subtitle: root.hero-subtitle;
+                                recent-title: root.recent-title;
+                                recent-empty: root.recent-empty;
+                                output-title: root.output-title;
+                                row-event(kind, id, value) => { root.ui-event("row", kind + "|" + id, value); }
+                                history-event(id, action) => { root.ui-event("history", id, action); }
+                                launch-requested(dry) => { root.launch-requested(dry); }
+                            }
+                        }
+
+                        if root.current-view == 1 : Reveal {
+                            PerformanceView {
+                                width: 100%;
+                                height: 100%;
+                                rows: root.perf-rows;
+                                flag-rows: root.flag-rows;
+                                flags-title: root.flags-title;
+                                verify-lines: root.verify-lines;
+                                verify-title: root.verify-title;
+                                row-event(kind, id, value) => { root.ui-event("perf-row", kind + "|" + id, value); }
+                                flag-event(key, action, value) => { root.ui-event("flag", action + "|" + key, value); }
+                            }
+                        }
+
+                        if root.current-view == 2 : Reveal {
+                            NetworkView {
+                                width: 100%;
+                                height: 100%;
+                                rows: root.network-rows;
+                                history-rows: root.history-rows;
+                                watcher-log: root.watcher-log;
+                                filter-text: root.filter-text;
+                                filter-hint: root.filter-hint;
+                                history-title: root.history-title;
+                                history-empty: root.history-empty;
+                                watcher-log-title: root.watcher-log-title;
+                                row-event(kind, id, value) => { root.ui-event("network-row", kind + "|" + id, value); }
+                                history-event(id, action) => { root.ui-event("history", id, action); }
+                                filter-edited(text) => { root.filter-edited(text); }
+                            }
+                        }
+
+                        if root.current-view == 3 : Reveal {
+                            StorageView {
+                                width: 100%;
+                                height: 100%;
+                                rows: root.storage-rows;
+                                cleaner-rows: root.cleaner-rows;
+                                cleaner-max-bytes: root.cleaner-max-bytes;
+                                probe-rows: root.probe-rows;
+                                diag-lines: root.diag-lines;
+                                cleaner-title: root.cleaner-title;
+                                connection-title: root.connection-title;
+                                row-event(kind, id, value) => { root.ui-event("storage-row", kind + "|" + id, value); }
+                            }
+                        }
+
+                        if root.current-view == 4 : Reveal {
+                            SettingsView {
+                                width: 100%;
+                                height: 100%;
+                                rows: root.settings-rows;
+                                row-event(kind, id, value) => { root.ui-event("settings-row", kind + "|" + id, value); }
+                            }
+                        }
+                    }
+
+                    // Status bar
+                    Rectangle {
+                        height: 36px;
+                        background: Theme.surface;
+                        border-width: 0px;
+                        Rectangle {
+                            y: 0px;
+                            height: 1px;
+                            width: parent.width;
+                            background: Theme.border;
+                        }
+
+                        HorizontalLayout {
+                            padding-left: Theme.space-l;
+                            padding-right: Theme.space-l;
+                            spacing: Theme.space-m;
+                            Text {
+                                text: root.uri-text;
+                                color: root.uri-registered ? Theme.accent : Theme.muted;
+                                font-size: Theme.font-small;
+                                font-family: "Consolas";
+                                vertical-alignment: center;
+                            }
+                            Text {
+                                text: root.config-path-text;
+                                color: Theme.muted;
+                                font-size: 10px;
+                                font-family: "Consolas";
+                                vertical-alignment: center;
+                                max-width: 300px;
+                                overflow: elide;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        if !root.first-run-complete : OnboardingView {
+            width: 100%;
+            height: 100%;
+            step: root.onboarding-step;
+            step-label: root.onboarding-step-label;
+            heading: root.onboarding-heading;
+            rows: root.onboarding-rows;
+            back-label: root.back-label;
+            next-label: root.next-label;
+            finish-label: root.finish-label;
+            row-event(kind, id, value) => { root.ui-event("onboarding-row", kind + "|" + id, value); }
+            back() => { root.ui-event("onboarding", "back", ""); }
+            next() => { root.ui-event("onboarding", "next", ""); }
+            finish() => { root.ui-event("onboarding", "finish", ""); }
+        }
+    }
+}
+
+
+

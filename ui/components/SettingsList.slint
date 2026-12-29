@@ -1,0 +1,18 @@
+﻿import { Theme, UiRow } from "../theme.slint";
+import { SettingRow } from "SettingRow.slint";
+
+export component SettingsList inherits Rectangle {
+    in property <[UiRow]> rows;
+    callback row-event(string, string, string);
+    height: content.preferred-height;
+    background: transparent;
+
+    content := VerticalLayout {
+        spacing: 0px;
+        for row in root.rows : SettingRow {
+            data: row;
+            row-event(kind, id, value) => { root.row-event(kind, id, value); }
+        }
+    }
+}
+

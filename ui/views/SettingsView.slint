@@ -1,0 +1,32 @@
+﻿import { ScrollView } from "std-widgets.slint";
+import { Theme, UiRow } from "../theme.slint";
+import { Card, SectionTitle } from "../components/Card.slint";
+import { SettingsList } from "../components/SettingsList.slint";
+
+export component SettingsView inherits Rectangle {
+    in property <[UiRow]> rows;
+    callback row-event(string, string, string);
+
+    background: transparent;
+
+    ScrollView {
+        width: 100%;
+        height: 100%;
+        content-width: self.width;
+        content-height: content.preferred-height;
+
+        content := VerticalLayout {
+            padding: Theme.space-l;
+            spacing: Theme.space-l;
+
+            Card {
+                SectionTitle { text: "APPEARANCE, LANGUAGE & TRAY"; }
+                SettingsList {
+                    rows: root.rows;
+                    row-event(kind, id, value) => { root.row-event(kind, id, value); }
+                }
+            }
+        }
+    }
+}
+

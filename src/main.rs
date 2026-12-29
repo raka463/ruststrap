@@ -1,9 +1,8 @@
-#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+﻿#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
-mod ui;
+mod app_ui;
 
-// Transitional re-exports for the legacy egui module until the Phase 2 Slint cutover.
-pub use ruststrap::{cleaner, config, flags, hardware, history, i18n, launch, mods, network, optimizer, roblox, watcher};
+use ruststrap::{cleaner, flags, hardware, launch, roblox, watcher};
 
 use ruststrap::config::Config;
 use ruststrap::flags::Allowlist;
@@ -196,11 +195,11 @@ fn main() -> ExitCode {
         };
         let config_path = Config::default_path();
         let open_minimized = raw_args.len() == 1 && raw_args[0] == "--ui";
-        return match ui::run_gui(config_path, open_minimized) {
+        return match app_ui::run_gui(config_path, open_minimized) {
             Ok(()) => ExitCode::SUCCESS,
             Err(e) => {
                 attach_parent_console();
-                eprintln!("[ruststrap] gui error: {e}");
+                eprintln!("[ruststrap] slint gui error: {e}");
                 ExitCode::FAILURE
             }
         };
@@ -269,3 +268,4 @@ fn acquire_gui_instance_guard() -> Option<GuiInstanceGuard> {
 fn acquire_gui_instance_guard() -> Option<()> {
     Some(())
 }
+

@@ -1,0 +1,80 @@
+﻿import { ScrollView } from "std-widgets.slint";
+import { Theme, UiRow, HistoryRow } from "../theme.slint";
+import { Card, SectionTitle } from "../components/Card.slint";
+import { AppButton } from "../components/AppButton.slint";
+import { InputField } from "../components/InputField.slint";
+import { SettingsList } from "../components/SettingsList.slint";
+import { HistoryList } from "../components/HistoryList.slint";
+import { LogBlock } from "../components/LogBlock.slint";
+
+export component NetworkView inherits Rectangle {
+    in property <[UiRow]> rows;
+    in property <[HistoryRow]> history-rows;
+    in property <[string]> watcher-log;
+    in property <string> filter-text: "";
+    in property <string> filter-hint: "Filter by region, place ID, or IP";
+    in property <string> history-title: "SESSION HISTORY";
+    in property <string> history-empty: "No sessions yet";
+    in property <string> watcher-log-title: "WATCHER LOG";
+    callback row-event(string, string, string);
+    callback history-event(string, string);
+    callback filter-edited(string);
+
+    background: transparent;
+
+    ScrollView {
+        width: 100%;
+        height: 100%;
+        content-width: self.width;
+        content-height: content.preferred-height;
+
+        content := VerticalLayout {
+            padding: Theme.space-l;
+            spacing: Theme.space-l;
+
+            Card {
+                SectionTitle { text: "SERVER REGION POPUP & PRIVACY"; }
+                SettingsList {
+                    rows: root.rows;
+                    row-event(kind, id, value) => { root.row-event(kind, id, value); }
+                }
+            }
+
+            Card {
+                HorizontalLayout {
+                    spacing: Theme.space-s;
+                    SectionTitle { text: root.history-title; horizontal-stretch: 1; }
+                    AppButton {
+                        text: "Clear History";
+                        kind: 1;
+                        min-width: 110px;
+                        clicked => { root.row-event("click", "history_clear", ""); }
+                    }
+                    AppButton {
+                        text: "Refresh";
+                        kind: 1;
+                        min-width: 76px;
+                        clicked => { root.row-event("click", "history_refresh", ""); }
+                    }
+                }
+                InputField {
+                    value: root.filter-text;
+                    placeholder: root.filter-hint;
+                    edited(text) => { root.filter-edited(text); }
+                    accepted(text) => { root.filter-edited(text); }
+                }
+                HistoryList {
+                    rows: root.history-rows;
+                    empty-text: root.history-empty;
+                    history-event(id, action) => { root.history-event(id, action); }
+                }
+            }
+
+            Card {
+                SectionTitle { text: root.watcher-log-title; }
+                LogBlock { lines: root.watcher-log; empty-text: "No watcher log yet"; }
+            }
+        }
+    }
+}
+

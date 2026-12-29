@@ -1,0 +1,77 @@
+import { ScrollView } from "std-widgets.slint";
+import { Theme, UiRow } from "../theme.slint";
+import { Card, SectionTitle } from "../components/Card.slint";
+import { AppButton } from "../components/AppButton.slint";
+import { SettingsList } from "../components/SettingsList.slint";
+
+export component OnboardingView inherits Rectangle {
+    in property <int> step: 0;
+    in property <string> step-label: "01 WELCOME";
+    in property <string> heading: "WELCOME";
+    in property <[UiRow]> rows;
+    in property <string> back-label: "Back";
+    in property <string> next-label: "Next";
+    in property <string> finish-label: "Get Started";
+    callback row-event(string, string, string);
+    callback back();
+    callback next();
+    callback finish();
+
+    background: Theme.bg;
+
+    VerticalLayout {
+        padding: Theme.space-l * 2;
+        spacing: Theme.space-l;
+
+        HorizontalLayout {
+            spacing: Theme.space-m;
+            height: 28px;
+            Text { text: "01 WELCOME"; color: root.step == 0 ? Theme.accent : Theme.muted; font-size: Theme.font-small; font-family: "Consolas"; font-weight: 700; }
+            Text { text: "02 SETUP"; color: root.step == 1 ? Theme.accent : Theme.muted; font-size: Theme.font-small; font-family: "Consolas"; font-weight: 700; }
+            Text { text: "03 READY"; color: root.step == 2 ? Theme.accent : Theme.muted; font-size: Theme.font-small; font-family: "Consolas"; font-weight: 700; }
+        }
+
+        Text { text: root.step-label; color: Theme.accent; font-size: Theme.font-small; font-family: "Consolas"; font-weight: 700; }
+        Text { text: root.heading; color: Theme.text; font-size: Theme.font-hero; font-weight: 700; }
+
+        ScrollView {
+            vertical-stretch: 1;
+            content-width: self.width;
+            content-height: content.preferred-height;
+
+            content := VerticalLayout {
+                Card {
+                    SettingsList {
+                        rows: root.rows;
+                        row-event(kind, id, value) => { root.row-event(kind, id, value); }
+                    }
+                }
+            }
+        }
+
+        HorizontalLayout {
+            spacing: Theme.space-m;
+            alignment: end;
+            height: 40px;
+            AppButton {
+                text: root.back-label;
+                kind: 1;
+                enabled: root.step > 0;
+                clicked => { root.back(); }
+            }
+            Rectangle { horizontal-stretch: 1; background: transparent; }
+            AppButton {
+                text: root.step < 2 ? root.next-label : root.finish-label;
+                kind: 0;
+                min-width: 130px;
+                clicked => {
+                    if root.step < 2 {
+                        root.next();
+                    } else {
+                        root.finish();
+                    }
+                }
+            }
+        }
+    }
+}

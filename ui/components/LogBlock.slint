@@ -1,0 +1,28 @@
+import { Theme } from "../theme.slint";
+
+export component LogBlock inherits Rectangle {
+    in property <[string]> lines;
+    in property <string> empty-text: "No output";
+    height: content.preferred-height;
+    background: transparent;
+
+    content := VerticalLayout {
+        spacing: 2px;
+        if root.lines.length == 0 : Text {
+            text: root.empty-text;
+            color: Theme.muted;
+            font-size: 11px;
+            font-family: "Consolas";
+        }
+        for line in root.lines : Text {
+            text: line;
+            color: line.starts-with("[err]") || line.starts-with("[blocked]") ? Theme.err
+                : line.starts-with("[warn]") ? Theme.warn
+                : line.starts-with("[ok]") ? Theme.ok
+                : Theme.muted;
+            font-size: 11px;
+            font-family: "Consolas";
+            wrap: word-wrap;
+        }
+    }
+}

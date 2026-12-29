@@ -1,0 +1,60 @@
+﻿import { Theme, FlagRow } from "../theme.slint";
+import { ToggleSwitch } from "ToggleSwitch.slint";
+import { InputField } from "InputField.slint";
+import { AppButton } from "AppButton.slint";
+
+export component FlagList inherits Rectangle {
+    in property <[FlagRow]> rows;
+    callback flag-event(string, string, string);
+    height: content.preferred-height;
+    background: transparent;
+
+    content := VerticalLayout {
+        spacing: Theme.space-s;
+        for row in root.rows : Rectangle {
+            height: max(56px, row-content.preferred-height + 12px);
+            border-radius: 8px;
+            background: Theme.bg;
+            border-width: 1px;
+            border-color: Theme.border;
+
+            row-content := HorizontalLayout {
+                padding-left: Theme.space-s;
+                padding-right: Theme.space-s;
+                spacing: Theme.space-m;
+                VerticalLayout {
+                    horizontal-stretch: 1;
+                    spacing: 2px;
+                    alignment: center;
+                    Text { text: row.key; color: row.enabled ? Theme.text : Theme.muted; font-size: Theme.font-body; font-family: "Consolas"; font-weight: 600; overflow: elide; }
+                    Text { text: row.description; color: Theme.muted; font-size: Theme.font-small; wrap: word-wrap; }
+                    Text { text: row.badge; color: Theme.ok; font-size: 10px; font-weight: 600; }
+                }
+                ToggleSwitch {
+                    checked: row.enabled;
+                    cross-axis-self-alignment: center;
+                    toggled => { root.flag-event(row.key, "toggle", ""); }
+                }
+                if row.is-int : HorizontalLayout {
+                    spacing: Theme.space-xs;
+                    alignment: end;
+                    InputField {
+                        value: row.value-text;
+                        enabled: row.enabled;
+                        width: 92px;
+                        edited(text) => { root.flag-event(row.key, "text", text); }
+                        accepted(text) => { root.flag-event(row.key, "apply-text", text); }
+                    }
+                    AppButton {
+                        text: "Set";
+                        kind: 1;
+                        enabled: row.enabled;
+                        min-width: 44px;
+                        clicked => { root.flag-event(row.key, "apply-text", ""); }
+                    }
+                }
+            }
+        }
+    }
+}
+

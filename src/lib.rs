@@ -10,4 +10,5 @@ pub mod network;
 pub mod optimizer;
 pub mod persist;
 pub mod roblox;
+pub mod settings_catalog;
 pub mod watcher;

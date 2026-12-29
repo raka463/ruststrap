@@ -1,4 +1,6 @@
 fn main() {
+    println!("cargo:rerun-if-changed=ui");
+    slint_build::compile("ui/ruststrap.slint").expect("failed to compile Slint UI");
     println!("cargo:rerun-if-changed=assets/icon.ico");
     #[cfg(windows)]
     {

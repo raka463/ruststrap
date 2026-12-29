@@ -1,0 +1,26 @@
+import { Theme, CleanRow } from "../theme.slint";
+import { AnimatedBar } from "StatusPulse.slint";
+
+export component CleanerList inherits Rectangle {
+    in property <[CleanRow]> rows;
+    in property <float> max-bytes: 1.0;
+    height: content.preferred-height;
+    background: transparent;
+
+    content := VerticalLayout {
+        spacing: Theme.space-s;
+        for row in root.rows : VerticalLayout {
+            spacing: 4px;
+            HorizontalLayout {
+                spacing: Theme.space-s;
+                Text { text: row.label; color: Theme.text; font-size: Theme.font-small; font-family: "Consolas"; horizontal-stretch: 1; overflow: elide; }
+                Text { text: row.detail; color: Theme.muted; font-size: 10px; horizontal-stretch: 1; }
+                Text { text: row.bytes-text; color: Theme.accent; font-size: Theme.font-small; font-family: "Consolas"; }
+            }
+            AnimatedBar {
+                value: root.max-bytes > 0.0 ? row.bytes / root.max-bytes : 0.0;
+                tone: Theme.accent;
+            }
+        }
+    }
+}

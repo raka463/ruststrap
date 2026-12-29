@@ -1,0 +1,55 @@
+﻿import { ScrollView } from "std-widgets.slint";
+import { Theme, UiRow, CleanRow, ProbeRow } from "../theme.slint";
+import { Card, SectionTitle } from "../components/Card.slint";
+import { SettingsList } from "../components/SettingsList.slint";
+import { CleanerList } from "../components/CleanerList.slint";
+import { ProbeList } from "../components/ProbeList.slint";
+import { LogBlock } from "../components/LogBlock.slint";
+
+export component StorageView inherits Rectangle {
+    in property <[UiRow]> rows;
+    in property <[CleanRow]> cleaner-rows;
+    in property <float> cleaner-max-bytes: 1.0;
+    in property <[ProbeRow]> probe-rows;
+    in property <[string]> diag-lines;
+    in property <string> cleaner-title: "CLEANUP TARGETS";
+    in property <string> connection-title: "CONNECTION TEST";
+    callback row-event(string, string, string);
+
+    background: transparent;
+
+    ScrollView {
+        width: 100%;
+        height: 100%;
+        content-width: self.width;
+        content-height: content.preferred-height;
+
+        content := VerticalLayout {
+            padding: Theme.space-l;
+            spacing: Theme.space-l;
+
+            Card {
+                SectionTitle { text: "CACHE, XML VAULT, MODS & RECOVERY"; }
+                SettingsList {
+                    rows: root.rows;
+                    row-event(kind, id, value) => { root.row-event(kind, id, value); }
+                }
+            }
+
+            Card {
+                SectionTitle { text: root.cleaner-title; }
+                CleanerList {
+                    rows: root.cleaner-rows;
+                    max-bytes: root.cleaner-max-bytes;
+                }
+            }
+
+            Card {
+                SectionTitle { text: root.connection-title; }
+                ProbeList { rows: root.probe-rows; }
+                LogBlock { lines: root.diag-lines; empty-text: "Run a connection test to see results"; }
+            }
+        }
+    }
+}
+

@@ -1,0 +1,62 @@
+﻿import { Theme } from "../theme.slint";
+
+export component AppButton inherits Rectangle {
+    in property <string> text: "";
+    in property <int> kind: 0; // 0 primary, 1 secondary, 2 ghost, 3 danger
+    in property <bool> enabled: true;
+    callback clicked();
+
+    height: max(Theme.control-h, 30px);
+    min-width: 74px;
+    border-radius: 8px;
+    border-width: 1px;
+    border-color: !root.enabled
+        ? Theme.border
+        : root.kind == 0
+            ? Theme.accent
+            : root.kind == 3
+                ? Theme.err
+                : Theme.border;
+    background: !root.enabled
+        ? Theme.surface-alt
+        : root.kind == 0
+            ? Theme.accent
+            : root.kind == 3
+                ? Theme.err
+                : root.kind == 1
+                    ? Theme.surface-alt
+                    : Theme.bg;
+    opacity: root.enabled ? 1.0 : 0.55;
+
+    animate background, border-color, opacity {
+        duration: Theme.reduce-animations || !Theme.animations-active ? 0ms : 120ms;
+        easing: ease-out;
+    }
+
+    ta := TouchArea {
+        enabled: root.enabled;
+        clicked => { root.clicked(); }
+    }
+
+    Text {
+        text: root.text;
+        color: root.kind == 0 ? Theme.on-accent : root.kind == 3 ? Theme.bg : Theme.text;
+        font-size: Theme.font-body;
+        font-weight: 600;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+        width: 100%;
+        height: 100%;
+    }
+
+    states [
+        hover when ta.has-hover && root.enabled && root.kind != 2: {
+            background: root.kind == 0 ? Theme.accent : Theme.surface-alt;
+            opacity: 0.92;
+        }
+        pressed when ta.pressed && root.enabled: {
+            opacity: 0.78;
+        }
+    ]
+}
+

@@ -1,0 +1,47 @@
+import { Theme } from "../theme.slint";
+
+export component Card inherits Rectangle {
+    in property <bool> accent-border: false;
+    background: Theme.surface;
+    border-radius: Theme.radius;
+    border-width: Theme.border-width;
+    border-color: root.accent-border ? Theme.accent : Theme.border;
+    clip: false;
+
+    VerticalLayout {
+        padding: Theme.space-m;
+        spacing: Theme.space-s;
+        @children
+    }
+}
+
+export component Reveal inherits Rectangle {
+    property <bool> entered: false;
+    opacity: root.entered ? 1.0 : 0.0;
+    background: transparent;
+
+    init => { root.entered = true; }
+
+    animate opacity {
+        duration: Theme.reduce-animations || !Theme.animations-active ? 0ms : 180ms;
+        easing: ease-out;
+    }
+
+    @children
+}
+
+export component SectionTitle inherits Text {
+    color: Theme.muted;
+    font-size: Theme.font-small;
+    font-weight: 700;
+    letter-spacing: 1.1px;
+    height: 24px;
+    vertical-alignment: center;
+}
+
+export component MonoText inherits Text {
+    color: Theme.muted;
+    font-family: "Consolas";
+    font-size: Theme.font-small;
+    wrap: word-wrap;
+}

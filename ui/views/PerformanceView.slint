@@ -1,0 +1,52 @@
+﻿import { ScrollView } from "std-widgets.slint";
+import { Theme, UiRow, FlagRow } from "../theme.slint";
+import { Card, SectionTitle } from "../components/Card.slint";
+import { SettingsList } from "../components/SettingsList.slint";
+import { FlagList } from "../components/FlagList.slint";
+import { LogBlock } from "../components/LogBlock.slint";
+
+export component PerformanceView inherits Rectangle {
+    in property <[UiRow]> rows;
+    in property <[FlagRow]> flag-rows;
+    in property <string> flags-title: "ALLOWLISTED FLAGS";
+    in property <[string]> verify-lines;
+    in property <string> verify-title: "LAST LOG CHECK";
+    callback row-event(string, string, string);
+    callback flag-event(string, string, string);
+
+    background: transparent;
+
+    ScrollView {
+        width: 100%;
+        height: 100%;
+        content-width: self.width;
+        content-height: content.preferred-height;
+
+        content := VerticalLayout {
+            padding: Theme.space-l;
+            spacing: Theme.space-l;
+
+            Card {
+                SectionTitle { text: "PROFILES, HARDWARE & DISPLAY"; }
+                SettingsList {
+                    rows: root.rows;
+                    row-event(kind, id, value) => { root.row-event(kind, id, value); }
+                }
+            }
+
+            Card {
+                SectionTitle { text: root.flags-title; }
+                FlagList {
+                    rows: root.flag-rows;
+                    flag-event(key, action, value) => { root.flag-event(key, action, value); }
+                }
+            }
+
+            Card {
+                SectionTitle { text: root.verify-title; }
+                LogBlock { lines: root.verify-lines; empty-text: "No log check yet"; }
+            }
+        }
+    }
+}
+

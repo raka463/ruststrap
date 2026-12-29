@@ -1,0 +1,145 @@
+﻿import { ScrollView } from "std-widgets.slint";
+import { Theme, InfoChip, HistoryRow, UiRow } from "../theme.slint";
+import { Card, SectionTitle } from "../components/Card.slint";
+import { AppButton } from "../components/AppButton.slint";
+import { SettingsList } from "../components/SettingsList.slint";
+import { HistoryList } from "../components/HistoryList.slint";
+import { LogBlock } from "../components/LogBlock.slint";
+
+export component HomeView inherits Rectangle {
+    in property <bool> roblox-running: false;
+    in property <bool> install-found: false;
+    in property <string> install-error: "";
+    in property <[InfoChip]> chips;
+    in property <[UiRow]> rows;
+    in property <[HistoryRow]> recent;
+    in property <[string]> launch-log;
+    in property <string> hero-title: "ruststrap";
+    in property <string> hero-subtitle: "";
+    in property <string> recent-title: "RECENT GAMES";
+    in property <string> recent-empty: "No recent games yet";
+    in property <string> output-title: "LAUNCH OUTPUT";
+    callback row-event(string, string, string);
+    callback history-event(string, string);
+    callback launch-requested(bool);
+
+    background: transparent;
+
+    ScrollView {
+        width: 100%;
+        height: 100%;
+        content-width: self.width;
+        content-height: content.preferred-height;
+
+        content := VerticalLayout {
+            padding: Theme.space-l;
+            spacing: Theme.space-l;
+
+            Card {
+                accent-border: root.roblox-running;
+
+                HorizontalLayout {
+                    spacing: Theme.space-m;
+                    VerticalLayout {
+                        horizontal-stretch: 1;
+                        spacing: 4px;
+                        Text { text: root.hero-title; color: Theme.text; font-size: Theme.font-hero; font-weight: 700; }
+                        Text { text: root.hero-subtitle; color: Theme.muted; font-size: Theme.font-body; wrap: word-wrap; }
+                    }
+                    Text {
+                        text: root.roblox-running ? "● ROBLOX RUNNING" : "○ ROBLOX IDLE";
+                        color: root.roblox-running ? Theme.ok : Theme.muted;
+                        font-size: Theme.font-small;
+                        font-weight: 700;
+                        vertical-alignment: center;
+                    }
+                }
+
+                HorizontalLayout {
+                    spacing: Theme.space-m;
+                    height: 46px;
+                    AppButton {
+                        text: "▶  Play";
+                        kind: 0;
+                        enabled: root.install-found;
+                        min-width: 190px;
+                        height: 42px;
+                        clicked => { root.launch-requested(false); }
+                    }
+                    AppButton {
+                        text: "Dry Run";
+                        kind: 1;
+                        enabled: root.install-found;
+                        min-width: 110px;
+                        height: 42px;
+                        clicked => { root.launch-requested(true); }
+                    }
+                    if !root.install-found : Text {
+                        text: "⚠  " + (root.install-error == "" ? "Roblox not found" : root.install-error);
+                        color: Theme.err;
+                        font-size: Theme.font-small;
+                        font-family: "Consolas";
+                        vertical-alignment: center;
+                        wrap: word-wrap;
+                        horizontal-stretch: 1;
+                    }
+                }
+            }
+
+            VerticalLayout {
+                spacing: Theme.space-s;
+                SectionTitle { text: "AT A GLANCE"; }
+                HorizontalLayout {
+                    spacing: Theme.space-s;
+                    height: 64px;
+                    for chip in root.chips : Rectangle {
+                        horizontal-stretch: 1;
+                        border-radius: 9px;
+                        background: Theme.surface;
+                        border-width: 1px;
+                        border-color: chip.tone == 2 ? Theme.accent : Theme.border;
+                        VerticalLayout {
+                            padding: Theme.space-s;
+                            spacing: 2px;
+                            alignment: center;
+                            Text { text: chip.label; color: Theme.muted; font-size: 10px; font-weight: 700; }
+                            Text {
+                                text: chip.value;
+                                color: chip.tone == 1 ? Theme.ok : chip.tone == 2 ? Theme.accent : chip.tone == 3 ? Theme.err : Theme.text;
+                                font-size: Theme.font-body;
+                                font-family: "Consolas";
+                                font-weight: 600;
+                                overflow: elide;
+                            }
+                        }
+                    }
+                }
+            }
+
+            Card {
+                SectionTitle { text: "QUICK PRESETS"; }
+                SettingsList {
+                    rows: root.rows;
+                    row-event(kind, id, value) => { root.row-event(kind, id, value); }
+                }
+            }
+
+            Card {
+                SectionTitle { text: root.recent-title; }
+                HistoryList {
+                    rows: root.recent;
+                    empty-text: root.recent-empty;
+                    show-header: false;
+                    history-event(id, action) => { root.history-event(id, action); }
+                }
+            }
+
+            Card {
+                visible: root.launch-log.length > 0;
+                SectionTitle { text: root.output-title; }
+                LogBlock { lines: root.launch-log; empty-text: "No output"; }
+            }
+        }
+    }
+}
+
