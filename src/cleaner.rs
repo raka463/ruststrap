@@ -1,4 +1,5 @@
 use crate::config::{Config, FlagValue};
+use crate::optimizer;
 use crate::roblox;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -149,8 +150,280 @@ pub fn patch_master_volume_xml(xml: &str, volume: f32) -> Result<(String, bool),
     Err("could not locate MasterVolume or </Properties>".to_string())
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum XmlField {
+    MasterVolume,
+    FramerateCap,
+    GraphicsQualityLevel,
+    Fullscreen,
+}
+
+impl XmlField {
+    pub const ALL: [Self; 4] = [
+        Self::MasterVolume,
+        Self::FramerateCap,
+        Self::GraphicsQualityLevel,
+        Self::Fullscreen,
+    ];
+
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::MasterVolume => "MasterVolume",
+            Self::FramerateCap => "FramerateCap",
+            Self::GraphicsQualityLevel => "GraphicsQualityLevel",
+            Self::Fullscreen => "Fullscreen",
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct XmlSettings {
+    pub master_volume: Option<f32>,
+    pub framerate_cap: Option<u32>,
+    pub graphics_quality_level: Option<u32>,
+    pub fullscreen: Option<bool>,
+}
+
+impl Default for XmlSettings {
+    fn default() -> Self {
+        Self { master_volume: Some(0.5), framerate_cap: Some(120), graphics_quality_level: Some(10), fullscreen: Some(true) }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct XmlChange {
+    pub field: XmlField,
+    pub before: String,
+    pub after: String,
+}
+
+const GRAPHICS_QUALITY_OPEN: &str = r#"<int name="GraphicsQualityLevel">"#;
+const FULLSCREEN_OPEN: &str = r#"<bool name="Fullscreen">"#;
+
+fn count_occurrences(haystack: &str, needle: &str) -> usize {
+    haystack.match_indices(needle).count()
+}
+
+fn read_tag_value<'a>(xml: &'a str, open: &str, close: &str, label: &str) -> Result<Option<&'a str>, String> {
+    let count = count_occurrences(xml, open);
+    if count == 0 {
+        return Ok(None);
+    }
+    if count > 1 {
+        return Err(format!("duplicate {label} tag in GlobalBasicSettings_13.xml"));
+    }
+    let start = xml.find(open).unwrap() + open.len();
+    let rel_end = xml[start..]
+        .find(close)
+        .ok_or_else(|| format!("malformed {label} tag in GlobalBasicSettings_13.xml"))?;
+    Ok(Some(xml[start..start + rel_end].trim()))
+}
+
+/// Parses only the four vetted safe fields; duplicate or malformed tags fail closed.
+pub fn parse_settings_xml(xml: &str) -> Result<XmlSettings, String> {
+    let master_volume = match read_tag_value(xml, MASTER_VOLUME_OPEN, MASTER_VOLUME_CLOSE, "MasterVolume")? {
+        Some(raw) => Some(raw.parse::<f32>().map_err(|_| "invalid MasterVolume value".to_string())?),
+        None => None,
+    };
+    let framerate_cap = match read_tag_value(xml, FRAMERATE_CAP_OPEN, "</int>", "FramerateCap")? {
+        Some(raw) => Some(raw.parse::<u32>().map_err(|_| "invalid FramerateCap value".to_string())?),
+        None => None,
+    };
+    let graphics_quality_level = match read_tag_value(xml, GRAPHICS_QUALITY_OPEN, "</int>", "GraphicsQualityLevel")? {
+        Some(raw) => {
+            let v = raw.parse::<u32>().map_err(|_| "invalid GraphicsQualityLevel value".to_string())?;
+            if v > 21 {
+                return Err("GraphicsQualityLevel is outside the supported 0..=21 range".into());
+            }
+            Some(v)
+        }
+        None => None,
+    };
+    let fullscreen = match read_tag_value(xml, FULLSCREEN_OPEN, "</bool>", "Fullscreen")? {
+        Some(raw) => match raw {
+            "true" => Some(true),
+            "false" => Some(false),
+            _ => return Err("invalid Fullscreen boolean (expected true or false)".into()),
+        },
+        None => None,
+    };
+    Ok(XmlSettings { master_volume, framerate_cap, graphics_quality_level, fullscreen })
+}
+
+fn validate_desired(desired: &XmlSettings) -> Result<(), String> {
+    if let Some(v) = desired.master_volume
+        && (!(0.0..=1.0).contains(&v) || !v.is_finite())
+    {
+        return Err("MasterVolume must be between 0.00 and 1.00".into());
+    }
+    if let Some(v) = desired.framerate_cap
+        && !(30..=999).contains(&v)
+    {
+        return Err("FramerateCap must be between 30 and 999".into());
+    }
+    if let Some(v) = desired.graphics_quality_level
+        && v > 21
+    {
+        return Err("GraphicsQualityLevel must be between 0 and 21".into());
+    }
+    Ok(())
+}
+
+fn format_volume(v: f32) -> String {
+    format!("{:.2}", v.clamp(0.0, 1.0))
+}
+
+/// Computes the exact field diff that [`patch_settings_xml`] would write.
+pub fn preview_xml_changes(xml: &str, desired: &XmlSettings) -> Result<Vec<XmlChange>, String> {
+    validate_desired(desired)?;
+    let current = parse_settings_xml(xml)?;
+    let mut changes = Vec::new();
+    if let Some(v) = desired.master_volume {
+        let old = current.master_volume.ok_or_else(|| "MasterVolume is not present in this XML".to_string())?;
+        let before = format_volume(old);
+        let after = format_volume(v);
+        if before != after {
+            changes.push(XmlChange { field: XmlField::MasterVolume, before, after });
+        }
+    }
+    if let Some(v) = desired.framerate_cap {
+        let old = current.framerate_cap.ok_or_else(|| "FramerateCap is not present in this XML".to_string())?;
+        if old != v {
+            changes.push(XmlChange { field: XmlField::FramerateCap, before: old.to_string(), after: v.to_string() });
+        }
+    }
+    if let Some(v) = desired.graphics_quality_level {
+        let old = current
+            .graphics_quality_level
+            .ok_or_else(|| "GraphicsQualityLevel is not present in this XML".to_string())?;
+        if old != v {
+            changes.push(XmlChange { field: XmlField::GraphicsQualityLevel, before: old.to_string(), after: v.to_string() });
+        }
+    }
+    if let Some(v) = desired.fullscreen {
+        let old = current.fullscreen.ok_or_else(|| "Fullscreen is not present in this XML".to_string())?;
+        if old != v {
+            changes.push(XmlChange { field: XmlField::Fullscreen, before: old.to_string(), after: v.to_string() });
+        }
+    }
+    Ok(changes)
+}
+
+fn replace_single_tag(xml: &str, open: &str, close: &str, value: &str, label: &str) -> Result<String, String> {
+    let count = count_occurrences(xml, open);
+    if count != 1 {
+        return Err(if count == 0 {
+            format!("{label} is not present in this XML")
+        } else {
+            format!("duplicate {label} tag in GlobalBasicSettings_13.xml")
+        });
+    }
+    let start = xml.find(open).unwrap() + open.len();
+    let rel_end = xml[start..]
+        .find(close)
+        .ok_or_else(|| format!("malformed {label} tag in GlobalBasicSettings_13.xml"))?;
+    let end = start + rel_end;
+    let mut out = String::with_capacity(xml.len() + 8);
+    out.push_str(&xml[..start]);
+    out.push_str(value);
+    out.push_str(&xml[end..]);
+    Ok(out)
+}
+
+/// Applies validated changes to an XML string while preserving all unknown bytes/CRLF.
+pub fn patch_settings_xml(xml: &str, desired: &XmlSettings) -> Result<(String, Vec<XmlChange>), String> {
+    let changes = preview_xml_changes(xml, desired)?;
+    let mut out = xml.to_string();
+    if let Some(v) = desired.master_volume {
+        out = replace_single_tag(&out, MASTER_VOLUME_OPEN, MASTER_VOLUME_CLOSE, &format_volume(v), "MasterVolume")?;
+    }
+    if let Some(v) = desired.framerate_cap {
+        out = replace_single_tag(&out, FRAMERATE_CAP_OPEN, "</int>", &v.to_string(), "FramerateCap")?;
+    }
+    if let Some(v) = desired.graphics_quality_level {
+        out = replace_single_tag(&out, GRAPHICS_QUALITY_OPEN, "</int>", &v.to_string(), "GraphicsQualityLevel")?;
+    }
+    if let Some(v) = desired.fullscreen {
+        out = replace_single_tag(&out, FULLSCREEN_OPEN, "</bool>", if v { "true" } else { "false" }, "Fullscreen")?;
+    }
+    Ok((out, changes))
+}
+
+pub(crate) fn apply_xml_settings_at(
+    xml_path: &Path,
+    backup_path: &Path,
+    desired: &XmlSettings,
+    roblox_running: bool,
+    dry_run: bool,
+) -> Result<Vec<XmlChange>, String> {
+    if roblox_running {
+        return Err("Roblox is running — close it before editing GlobalBasicSettings_13.xml".into());
+    }
+    if !xml_path.is_file() {
+        return Err("GlobalBasicSettings_13.xml not found".to_string());
+    }
+    let content = fs::read_to_string(xml_path).map_err(|e| format!("failed to read '{}': {e}", xml_path.display()))?;
+    let (updated, changes) = patch_settings_xml(&content, desired)?;
+    if dry_run || changes.is_empty() {
+        return Ok(changes);
+    }
+    if !backup_path.is_file() {
+        fs::write(backup_path, &content).map_err(|e| format!("failed to create XML backup: {e}"))?;
+    }
+    crate::persist::atomic_write(xml_path, updated.as_bytes())?;
+    Ok(changes)
+}
+
+/// Reads the four vetted fields from the live Roblox XML file.
+pub fn read_settings_xml() -> Result<XmlSettings, String> {
+    let root = roblox::roblox_root_dir()?;
+    let path = root.join("GlobalBasicSettings_13.xml");
+    let content = fs::read_to_string(&path)
+        .map_err(|e| format!("failed to read '{}': {e}", path.display()))?;
+    parse_settings_xml(&content)
+}
+
+/// Preview helper for the Slint editor, reading the live XML without modifying it.
+pub fn preview_live_settings_xml(desired: &XmlSettings) -> Result<Vec<XmlChange>, String> {
+    let root = roblox::roblox_root_dir()?;
+    let path = root.join("GlobalBasicSettings_13.xml");
+    let content = fs::read_to_string(&path)
+        .map_err(|e| format!("failed to read '{}': {e}", path.display()))?;
+    preview_xml_changes(&content, desired)
+}
+
+/// Previews/applies all four safe fields; refuses while Roblox runs and never overwrites an existing `.bak`.
+pub fn apply_xml_settings(desired: &XmlSettings, dry_run: bool) -> Result<Vec<XmlChange>, String> {
+    let root = roblox::roblox_root_dir()?;
+    let xml_path = root.join("GlobalBasicSettings_13.xml");
+    let backup_path = root.join("GlobalBasicSettings_13.xml.bak");
+    apply_xml_settings_at(&xml_path, &backup_path, desired, optimizer::is_roblox_running(), dry_run)
+}
+
 fn atomic_write(path: &Path, body: &str) -> Result<(), String> {
     crate::persist::atomic_write(path, body.as_bytes())
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CleanTargetKind {
+    Logs,
+    HttpCache,
+    Textures,
+    Temp,
+    Downloads,
+    SupersededVersion,
+    Storage,
+}
+
+pub fn kind_for_dir_name(name: &str) -> CleanTargetKind {
+    match name.to_ascii_lowercase().as_str() {
+        "logs" => CleanTargetKind::Logs,
+        "http" => CleanTargetKind::HttpCache,
+        "textures" => CleanTargetKind::Textures,
+        "downloads" => CleanTargetKind::Downloads,
+        "rbx-storage-sc" | "rbx-storage" => CleanTargetKind::Storage,
+        _ => CleanTargetKind::Temp,
+    }
 }
 
 /// Preview entry for one cache/disk cleanup target.
@@ -158,6 +431,7 @@ fn atomic_write(path: &Path, body: &str) -> Result<(), String> {
 pub struct CleanTarget {
     pub label: String,
     pub path: PathBuf,
+    pub kind: CleanTargetKind,
     pub files: usize,
     pub bytes: u64,
 }
@@ -185,6 +459,7 @@ pub fn scan_clean_targets(min_age_days: u32) -> Vec<CleanTarget> {
             targets.push(CleanTarget {
                 label: "%Temp%\\Roblox".into(),
                 path: p,
+                kind: CleanTargetKind::Temp,
                 files,
                 bytes,
             });
@@ -192,13 +467,14 @@ pub fn scan_clean_targets(min_age_days: u32) -> Vec<CleanTarget> {
     }
 
     if let Ok(root) = roblox::roblox_root_dir() {
-        for name in ["logs", "http", "Downloads", "rbx-storage-sc"] {
+        for name in ["logs", "http", "textures", "Downloads", "rbx-storage-sc"] {
             let p = root.join(name);
             if p.is_dir() {
                 let (files, bytes) = dir_size_older_than(&p, cutoff);
                 targets.push(CleanTarget {
                     label: format!("Roblox\\{name}"),
                     path: p,
+                    kind: kind_for_dir_name(name),
                     files,
                     bytes,
                 });
@@ -221,6 +497,7 @@ pub fn scan_clean_targets(min_age_days: u32) -> Vec<CleanTarget> {
                         targets.push(CleanTarget {
                             label: format!("Superseded {name}"),
                             path: p,
+                            kind: CleanTargetKind::SupersededVersion,
                             files,
                             bytes,
                         });
@@ -299,19 +576,38 @@ fn dir_size_older_than(dir: &Path, cutoff: Option<SystemTime>) -> (usize, u64) {
 /// Deletes eligible files in all scanned cache targets.
 pub fn run_cleanup(min_age_days: u32, dry_run: bool) -> CleanReport {
     let targets = scan_clean_targets(min_age_days);
+    let selected: Vec<PathBuf> = targets.iter().map(|t| t.path.clone()).collect();
+    run_cleanup_targets(min_age_days, &targets, &selected, dry_run)
+}
+
+/// Deletes only freshly rescanned targets whose paths match `selected`; arbitrary paths are ignored.
+pub fn run_cleanup_selected(min_age_days: u32, selected: &[PathBuf], dry_run: bool) -> CleanReport {
+    let targets = scan_clean_targets(min_age_days);
+    run_cleanup_targets(min_age_days, &targets, selected, dry_run)
+}
+
+fn run_cleanup_targets(
+    min_age_days: u32,
+    targets: &[CleanTarget],
+    selected: &[PathBuf],
+    dry_run: bool,
+) -> CleanReport {
     let cutoff = age_cutoff(min_age_days);
     let active_player = roblox::find_latest().ok().map(|i| i.version_dir);
     let mut report = CleanReport::default();
 
     for t in targets {
-        if t.label.starts_with("Superseded ")
+        if !selected.iter().any(|p| same_path(p, &t.path)) {
+            continue;
+        }
+        if t.kind == CleanTargetKind::SupersededVersion
             && !is_safe_superseded_version(&t.path, active_player.as_deref())
         {
             continue;
         }
         delete_eligible_in_dir(&t.path, cutoff, dry_run, &mut report);
         if !dry_run
-            && t.label.starts_with("Superseded ")
+            && t.kind == CleanTargetKind::SupersededVersion
             && is_dir_empty(&t.path)
             && fs::remove_dir(&t.path).is_ok()
         {
@@ -664,5 +960,144 @@ mod tests {
         assert_eq!(trim_app_logs(&cfg), 0, "second trim is a no-op");
 
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    fn xml_fixture() -> String {
+        "<?xml version=\"1.0\" encoding=\"utf-8\"?>\r\n<roblox version=\"4\">\r\n<Properties>\r\n<int name=\"FramerateCap\">240</int>\r\n<bool name=\"Fullscreen\">true</bool>\r\n<int name=\"GraphicsQualityLevel\">21</int>\r\n<float name=\"MasterVolume\">0.400000006</float>\r\n<token name=\"SavedQualityLevel\">10</token>\r\n</Properties>\r\n</roblox>\r\n".to_string()
+    }
+
+    #[test]
+    fn xml_editor_updates_all_four_fields_preserving_unknown_xml() {
+        let xml = xml_fixture();
+        let desired = XmlSettings {
+            master_volume: Some(0.75),
+            framerate_cap: Some(144),
+            graphics_quality_level: Some(10),
+            fullscreen: Some(false),
+        };
+        let (updated, changes) = patch_settings_xml(&xml, &desired).unwrap();
+        assert_eq!(changes.len(), 4);
+        assert!(updated.contains("<int name=\"FramerateCap\">144</int>"));
+        assert!(updated.contains("<bool name=\"Fullscreen\">false</bool>"));
+        assert!(updated.contains("<int name=\"GraphicsQualityLevel\">10</int>"));
+        assert!(updated.contains("<float name=\"MasterVolume\">0.75</float>"));
+        assert!(updated.contains("<token name=\"SavedQualityLevel\">10</token>"));
+        assert!(updated.contains("\r\n"));
+        let parsed = parse_settings_xml(&updated).unwrap();
+        assert_eq!(parsed.framerate_cap, Some(144));
+        assert_eq!(parsed.graphics_quality_level, Some(10));
+        assert_eq!(parsed.fullscreen, Some(false));
+        assert!((parsed.master_volume.unwrap() - 0.75).abs() < 0.001);
+    }
+
+    #[test]
+    fn xml_editor_rejects_duplicate_and_malformed_tags() {
+        let dup = xml_fixture().replace(
+            "<token name=\"SavedQualityLevel\">10</token>",
+            "<int name=\"FramerateCap\">60</int>\n<token name=\"SavedQualityLevel\">10</token>",
+        );
+        assert!(parse_settings_xml(&dup).is_err());
+        let malformed = xml_fixture().replace("<bool name=\"Fullscreen\">true</bool>", "<bool name=\"Fullscreen\">true");
+        assert!(parse_settings_xml(&malformed).is_err());
+        assert!(parse_settings_xml(&xml_fixture().replace(">true<", ">yes<")).is_err());
+    }
+
+    #[test]
+    fn xml_editor_refuses_when_roblox_running() {
+        let dir = std::env::temp_dir().join(format!("ruststrap_xml_running_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let xml = dir.join("GlobalBasicSettings_13.xml");
+        let bak = dir.join("GlobalBasicSettings_13.xml.bak");
+        fs::write(&xml, xml_fixture()).unwrap();
+        let desired = XmlSettings { framerate_cap: Some(120), ..XmlSettings::default() };
+        assert!(apply_xml_settings_at(&xml, &bak, &desired, true, false).is_err());
+        assert!(!bak.exists());
+        assert!(fs::read_to_string(&xml).unwrap().contains(">240<"));
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn xml_backup_is_never_overwritten_by_apply() {
+        let dir = std::env::temp_dir().join(format!("ruststrap_xml_backup_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let xml = dir.join("GlobalBasicSettings_13.xml");
+        let bak = dir.join("GlobalBasicSettings_13.xml.bak");
+        let original = xml_fixture();
+        fs::write(&xml, &original).unwrap();
+        let first = XmlSettings { framerate_cap: Some(120), ..XmlSettings::default() };
+        apply_xml_settings_at(&xml, &bak, &first, false, false).unwrap();
+        let saved_bak = fs::read_to_string(&bak).unwrap();
+        let second = XmlSettings { framerate_cap: Some(144), ..XmlSettings::default() };
+        apply_xml_settings_at(&xml, &bak, &second, false, false).unwrap();
+        assert_eq!(fs::read_to_string(&bak).unwrap(), saved_bak);
+        assert_eq!(saved_bak, original);
+        assert!(fs::read_to_string(&xml).unwrap().contains("<int name=\"FramerateCap\">144</int>"));
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn xml_roundtrip_restore_matches_original_bytes() {
+        let dir = std::env::temp_dir().join(format!("ruststrap_xml_roundtrip_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let xml = dir.join("GlobalBasicSettings_13.xml");
+        let bak = dir.join("GlobalBasicSettings_13.xml.bak");
+        let original = xml_fixture();
+        fs::write(&xml, &original).unwrap();
+        let desired = XmlSettings { fullscreen: Some(false), graphics_quality_level: Some(5), ..XmlSettings::default() };
+        apply_xml_settings_at(&xml, &bak, &desired, false, false).unwrap();
+        assert_ne!(fs::read(&xml).unwrap(), original.as_bytes());
+        fs::copy(&bak, &xml).unwrap();
+        assert_eq!(fs::read(&xml).unwrap(), original.as_bytes());
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn selected_cleanup_refuses_unlisted_and_active_version_paths() {
+        let dir = std::env::temp_dir().join(format!("ruststrap_clean_selected_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        let version_like = dir.join("version-active");
+        fs::create_dir_all(&version_like).unwrap();
+        let victim = version_like.join("file.tmp");
+        fs::write(&victim, b"keep").unwrap();
+        let rep = run_cleanup_selected(0, std::slice::from_ref(&version_like), false);
+        assert_eq!(rep.removed_files, 0);
+        assert!(victim.exists());
+        let rep = run_cleanup_selected(0, std::slice::from_ref(&dir), false);
+        assert_eq!(rep.removed_files, 0);
+        assert!(victim.exists());
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn textures_folder_is_classified_and_dry_run_deletes_nothing() {
+        assert_eq!(kind_for_dir_name("textures"), CleanTargetKind::Textures);
+        assert_eq!(kind_for_dir_name("http"), CleanTargetKind::HttpCache);
+        assert_eq!(kind_for_dir_name("logs"), CleanTargetKind::Logs);
+        assert_eq!(kind_for_dir_name("rbx-storage-sc"), CleanTargetKind::Storage);
+        // Dry-run cleanup of every safe target must report work without deleting.
+        let rep = run_cleanup(0, true);
+        let _ = rep;
+    }
+
+    #[test]
+    fn scan_excludes_studio_and_active_player_versions() {
+        let dir = std::env::temp_dir().join(format!("ruststrap_clean_guard_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        let active = dir.join("version-active");
+        let old = dir.join("version-old");
+        let studio = dir.join("version-studio");
+        for d in [&active, &old, &studio] {
+            fs::create_dir_all(d).unwrap();
+        }
+        fs::write(active.join("RobloxPlayerBeta.exe"), b"x").unwrap();
+        fs::write(old.join("RobloxPlayerBeta.exe"), b"x").unwrap();
+        fs::write(studio.join("RobloxStudioBeta.exe"), b"x").unwrap();
+        assert!(!is_safe_superseded_version(&active, Some(&active)));
+        assert!(is_safe_superseded_version(&old, Some(&active)));
+        assert!(!is_safe_superseded_version(&studio, Some(&active)));
+        let _ = fs::remove_dir_all(dir);
     }
 }

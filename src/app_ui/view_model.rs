@@ -5,12 +5,14 @@ use super::{
 use ruststrap::cleaner::{self, CleanTarget, StateLedger, XmlVaultStatus};
 use ruststrap::config::{Config, CpuProfile, FlagValue, GpuProfile, Language, PowerPlanMode, ThemeMode};
 use ruststrap::flags::{self, Allowlist, LogVerifyReport};
+use ruststrap::font_swap;
 use ruststrap::hardware::HardwareInfo;
 use ruststrap::history::{self, SessionEntry, SessionHistory};
 use ruststrap::i18n::{self, Key};
 use ruststrap::mods;
 use ruststrap::network::NetworkDiagnostics;
 use ruststrap::optimizer;
+use ruststrap::profiles::{self, Profile, ProfileStore};
 use ruststrap::roblox::{self, RobloxInstallation};
 use ruststrap::settings_catalog::{setting_meta, Impact, SafetyBadge, SettingMeta};
 use ruststrap::startup;
@@ -128,6 +130,7 @@ pub struct AppState {
     pub launch_log: Vec<String>,
     pub hw: HardwareInfo,
     pub xml_vault: Option<XmlVaultStatus>,
+    pub xml_draft: cleaner::XmlSettings,
     pub master_volume: f32,
     pub clean_targets: Vec<CleanTarget>,
     pub clean_status: Option<String>,
@@ -142,11 +145,17 @@ pub struct AppState {
     pub watcher_status: Option<WatcherStatus>,
     pub log_verify: Option<LogVerifyReport>,
     pub flag_drafts: std::collections::BTreeMap<String, String>,
+    pub flag_history: flags::FlagHistory,
     pub reset_confirm: bool,
     pub startup_enabled: bool,
+    pub profile_name: String,
+    pub profile_import: String,
+    pub profile_store: ProfileStore,
+    pub profile_selected: String,
     pub shortcut_name: String,
     pub shortcut_place_id: String,
     pub shortcut_start_menu: bool,
+
     pub current_view: View,
     pub status: StatusBanner,
     pub visible: bool,
@@ -174,12 +183,15 @@ impl AppState {
         let fps_cap_value = cfg.optimizer.fps_cap.unwrap_or(144);
         let hw = HardwareInfo::detect();
         let xml_vault = cleaner::inspect_xml_vault().ok();
+        let xml_draft = cleaner::read_settings_xml().unwrap_or_default();
         let master_volume = xml_vault.as_ref().and_then(|v| v.master_volume).unwrap_or(0.5);
         let clean_targets = cleaner::scan_clean_targets(cfg.cleaner.min_age_days);
         let ledger_count = StateLedger::load_count(&config_path);
         let watcher_status = watcher::read_status(&config_path);
         let history = SessionHistory::load(&config_path);
         let displayed_history = history.recent(history::MAX_SESSION_ENTRIES).into_iter().cloned().collect();
+        let profile_store = ProfileStore::load(&config_path);
+        let flag_history = flags::load_history(&config_path);
         let status = if loaded {
             StatusBanner::key(Key::ConfigSaved, StatusLevel::Ok)
         } else {
@@ -205,6 +217,7 @@ impl AppState {
             launch_log: Vec::new(),
             hw,
             xml_vault,
+            xml_draft,
             master_volume,
             clean_targets,
             clean_status: None,
@@ -219,8 +232,13 @@ impl AppState {
             watcher_status,
             log_verify: None,
             flag_drafts: std::collections::BTreeMap::new(),
+            flag_history,
             reset_confirm: false,
             startup_enabled: startup::is_enabled().unwrap_or(false),
+            profile_name: String::new(),
+            profile_import: String::new(),
+            profile_store,
+            profile_selected: String::new(),
             shortcut_name: "ruststrap".to_string(),
             shortcut_place_id: String::new(),
             shortcut_start_menu: false,
@@ -288,7 +306,9 @@ fn impact_text(meta: &SettingMeta) -> String {
 }
 
 fn base_row(id: &str, title: impl Into<String>, control: i32) -> UiRow {
-    let meta = setting_meta(id).unwrap_or(&FALLBACK_META);
+    let meta = setting_meta(id)
+        .or_else(|| id.split_once(':').and_then(|(prefix, _)| setting_meta(prefix)))
+        .unwrap_or(&FALLBACK_META);
     UiRow {
         id: id.into(),
         title: title.into().into(),
@@ -692,11 +712,55 @@ fn home_rows(state: &AppState) -> Vec<UiRow> {
     rows
 }
 
+/// Built-in + custom profiles with the currently selected one first.
+pub(super) fn profile_choices(state: &AppState) -> Vec<Profile> {
+    let mut all = profiles::builtin_profiles();
+    all.extend(state.profile_store.custom.iter().cloned());
+    all
+}
+
+pub(super) fn selected_profile<'a>(state: &'a AppState, choices: &'a [Profile]) -> Option<&'a Profile> {
+    let current = state
+        .cfg
+        .active_profile
+        .as_deref()
+        .or(Some(state.profile_selected.as_str()))?;
+    choices
+        .iter()
+        .find(|p| p.name.eq_ignore_ascii_case(current) || p.name.eq_ignore_ascii_case(state.profile_selected.trim()))
+        .or_else(|| choices.first())
+}
+
+fn is_custom_profile(state: &AppState, name: &str) -> bool {
+    state.profile_store.find(name).is_some()
+}
+
+fn profile_rows(state: &AppState) -> Vec<UiRow> {
+    let choices = profile_choices(state);
+    let selected = selected_profile(state, &choices).cloned().unwrap_or_else(|| profiles::builtin_profiles()[0].clone());
+    let custom = is_custom_profile(state, &selected.name);
+    let mut rows = vec![
+        choice("profile_select", "Selected profile", selected.name.clone()),
+        action("profile_apply", "Apply selected profile", "Apply"),
+        action("profile_clone", "Clone selected profile", "Clone"),
+        action("profile_export", "Export selected profile", "Copy JSON"),
+        action("profile_save", "Save current as profile", "Save"),
+        text("profile_name", "Profile name", state.profile_name.clone(), ""),
+    ];
+    let mut delete = action("profile_delete", "Delete custom profile", "Delete");
+    delete.enabled = custom;
+    rows.push(delete);
+    rows.push(text("profile_import", "Import profile JSON", state.profile_import.clone(), ""));
+    rows.push(action("profile_import_apply", "Import profile", "Import"));
+    rows
+}
+
 fn perf_rows(state: &AppState) -> Vec<UiRow> {
     let lang = state.cfg.language;
     let eff_cpu = state.hw.effective_cpu(state.cfg.optimizer.cpu_profile);
     let eff_gpu = state.hw.effective_gpu(state.cfg.optimizer.gpu_profile);
     let mut rows = Vec::new();
+    rows.extend(profile_rows(state));
     rows.push(info(
         "detected_cpu",
         i18n::t(lang, Key::DetectedCpu),
@@ -771,6 +835,40 @@ fn perf_rows(state: &AppState) -> Vec<UiRow> {
     let check = flags::check_flag_raw(&state.test_flag_key, &state.test_flag_val, &state.allowlist);
     rows.push(info("flag_check", "Result", format!("{} · {}", check.badge(), check.reason())));
     rows.push(action("flag_verify", i18n::t(lang, Key::VerifyLastLog), i18n::t(lang, Key::VerifyLastLog)));
+    let history_len = state.flag_history.snapshots.len();
+    let last_note = state
+        .flag_history
+        .snapshots
+        .last()
+        .map(|s| s.note.clone())
+        .unwrap_or_else(|| "none".into());
+    rows.push(info(
+        "flags_history",
+        "Flag history",
+        format!("{history_len} snapshot(s) · last: {last_note}"),
+    ));
+    let diff = state
+        .flag_history
+        .snapshots
+        .last()
+        .map(|s| flags::preview_diff(&s.flags, &state.cfg.flags))
+        .unwrap_or_default();
+    let added = diff.iter().filter(|d| d.before.is_none()).count();
+    let removed = diff.iter().filter(|d| d.after.is_none()).count();
+    let changed_flags = diff.iter().filter(|d| d.before.is_some() && d.after.is_some()).count();
+    rows.push(info(
+        "flags_diff",
+        "Flag diff vs latest snapshot",
+        if history_len == 0 {
+            "no snapshots yet".to_string()
+        } else {
+            format!("+{added} ~{changed_flags} -{removed}")
+        },
+    ));
+    let mut rollback = action("flags_rollback", "Undo last flag change", "Rollback");
+    rollback.enabled = history_len > 0;
+    rows.push(rollback);
+    rows.push(action("flags_export", "Export flags JSON", "Copy JSON"));
     rows
 }
 
@@ -831,6 +929,7 @@ fn storage_rows(state: &AppState) -> Vec<UiRow> {
         format!("{} d", state.cfg.cleaner.min_age_days),
     ));
     rows.push(action("rescan_clean", i18n::t(lang, Key::Rescan), i18n::t(lang, Key::Rescan)));
+    rows.push(action("clean_dry_run", "Preview cleanup (dry run)", "Dry run"));
     let mut clean = action("clean_files", i18n::t(lang, Key::CleanFiles), i18n::t(lang, Key::CleanFiles));
     clean.enabled = !state.clean_targets.is_empty();
     rows.push(clean);
@@ -864,17 +963,52 @@ fn storage_rows(state: &AppState) -> Vec<UiRow> {
     let mut volume = number(
         "vault_volume",
         i18n::t(lang, Key::GameVolume),
-        format!("{:.2}", state.master_volume),
+        format!("{:.2}", state.xml_draft.master_volume.unwrap_or(state.master_volume)),
     );
     volume.enabled = exists;
     rows.push(volume);
-    let mut save_volume = action(
-        "vault_save_volume",
-        i18n::t(lang, Key::SaveVolume),
-        i18n::t(lang, Key::SaveVolume),
+    let mut cap = number(
+        "xml_framerate_cap",
+        "XML framerate cap",
+        state
+            .xml_draft
+            .framerate_cap
+            .map(|v| v.to_string())
+            .unwrap_or_else(|| "—".into()),
     );
-    save_volume.enabled = exists;
-    rows.push(save_volume);
+    cap.enabled = exists;
+    rows.push(cap);
+    let mut quality = number(
+        "xml_graphics_quality",
+        "Graphics quality level",
+        state
+            .xml_draft
+            .graphics_quality_level
+            .map(|v| v.to_string())
+            .unwrap_or_else(|| "—".into()),
+    );
+    quality.enabled = exists;
+    rows.push(quality);
+    let mut fullscreen = toggle(
+        "xml_fullscreen",
+        "Fullscreen",
+        state.xml_draft.fullscreen.unwrap_or(true),
+    );
+    fullscreen.enabled = exists;
+    rows.push(fullscreen);
+    let diff_text = match cleaner::preview_live_settings_xml(&state.xml_draft) {
+        Ok(changes) if changes.is_empty() => "no changes".to_string(),
+        Ok(changes) => changes
+            .iter()
+            .map(|c| format!("{}: {} → {}", c.field.label(), c.before, c.after))
+            .collect::<Vec<_>>()
+            .join("; "),
+        Err(e) => format!("preview: {e}"),
+    };
+    rows.push(info("xml_diff", "XML diff preview", diff_text));
+    let mut apply_xml = action("xml_apply", "Apply XML changes", "Apply XML");
+    apply_xml.enabled = exists && !state.roblox_running;
+    rows.push(apply_xml);
     let mut backup_btn = action("vault_backup", i18n::t(lang, Key::BackupNow), i18n::t(lang, Key::BackupNow));
     backup_btn.enabled = exists;
     rows.push(backup_btn);
@@ -892,6 +1026,56 @@ fn storage_rows(state: &AppState) -> Vec<UiRow> {
         state.cfg.mods.enabled,
     ));
     rows.push(info("mods_count", i18n::t(lang, Key::FilesCount), state.mod_count.to_string()));
+    let mods_dir = state.cfg.resolve_mods_dir(&state.config_path);
+    let mod_scan = mods::scan_mods(&mods_dir, &state.cfg.mods.disabled, &std::collections::BTreeSet::new()).ok();
+    if let Some(scan) = &mod_scan {
+        rows.push(info(
+            "mods_conflicts",
+            "Mod conflicts",
+            if scan.conflicts.is_empty() {
+                "none".to_string()
+            } else {
+                format!("{} conflicted target(s) block sync", scan.conflicts.len())
+            },
+        ));
+        for entry in &scan.mods {
+            let mut r = toggle(
+                &format!("mod_toggle:{}", entry.id),
+                entry.id.clone(),
+                entry.enabled,
+            );
+            r.description = format!("{} file(s), {} · enable or disable this mod.", entry.files, cleaner::format_bytes(entry.bytes)).into();
+            rows.push(r);
+        }
+    }
+    let font_packs_dir = state
+        .config_path
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .map(|d| d.join("fonts"))
+        .unwrap_or_else(|| std::path::PathBuf::from("fonts"));
+    let font_packs = font_swap::list_font_packs(&font_packs_dir).unwrap_or_default();
+    let current_pack = state
+        .cfg
+        .font_swap
+        .pack
+        .clone()
+        .filter(|p| font_packs.iter().any(|x| x.id == *p))
+        .or_else(|| font_packs.first().map(|p| p.id.clone()));
+    rows.push(toggle(
+        "font_swap",
+        "Font pack swap",
+        state.cfg.font_swap.enabled,
+    ));
+    let mut pack_row = choice(
+        "font_pack",
+        "Selected font pack",
+        current_pack.clone().unwrap_or_else(|| "none".into()),
+    );
+    pack_row.enabled = !font_packs.is_empty();
+    rows.push(pack_row);
+    rows.push(action("font_revert", "Revert font pack", "Revert"));
+
     rows.push(action("open_mods_folder", i18n::t(lang, Key::OpenModsFolder), i18n::t(lang, Key::OpenModsFolder)));
     let mut sync_mods = action("sync_mods", i18n::t(lang, Key::SyncNow), i18n::t(lang, Key::SyncNow));
     sync_mods.enabled = state.install.is_some();

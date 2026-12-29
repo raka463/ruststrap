@@ -1,6 +1,7 @@
 pub mod cleaner;
 pub mod config;
 pub mod flags;
+pub mod font_swap;
 pub mod hardware;
 pub mod history;
 pub mod i18n;
@@ -9,6 +10,7 @@ pub mod mods;
 pub mod network;
 pub mod optimizer;
 pub mod persist;
+pub mod profiles;
 pub mod roblox;
 pub mod settings_catalog;
 pub mod shell;

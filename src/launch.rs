@@ -1,6 +1,7 @@
 use crate::cleaner::StateLedger;
 use crate::config::{Config, CpuProfile};
 use crate::flags::{self, Allowlist};
+use crate::font_swap;
 use crate::hardware::HardwareInfo;
 use crate::mods;
 use crate::optimizer;
@@ -63,18 +64,117 @@ pub fn run_player(req: PlayerLaunchRequest<'_>) -> Result<LaunchReport, String> 
         report.lines.push(format!("[blocked] {blocked}"));
     }
 
+    let base_dir = req
+        .config_path
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."));
+    let state_path = base_dir.join("mod_state.json");
+    let backup_root = base_dir.join("mod_backups");
+    let font_packs_dir = base_dir.join("fonts");
+    let font_backup_root = base_dir.join("font_backup");
+    let mut reserved = std::collections::BTreeSet::new();
+    let mut planned_font_pack: Option<String> = None;
+    if req.cfg.font_swap.enabled {
+        match req.cfg.font_swap.pack.as_deref() {
+            Some(pack) => match font_swap::planned_targets(&font_packs_dir, pack, &req.install.version_dir) {
+                Ok(targets) => {
+                    reserved = targets;
+                    planned_font_pack = Some(pack.to_string());
+                }
+                Err(e) => {
+                    let warning = format!("font pack: {e}");
+                    report.lines.push(format!("[warn] {warning}"));
+                    report.warnings.push(warning);
+                }
+            },
+            None => {
+                let warning = "font swap enabled but no pack selected".to_string();
+                report.lines.push(format!("[warn] {warning}"));
+                report.warnings.push(warning);
+            }
+        }
+    }
+
     if req.cfg.mods.enabled {
         let mods_dir = req.cfg.resolve_mods_dir(req.config_path);
-        match mods::mirror_mods(&mods_dir, &req.install.version_dir, req.dry_run) {
-            Ok(rep) => report.lines.push(format!(
-                "{} mods: {} copy, {} current",
-                if req.dry_run { "[dry-run]" } else { "[ok]" },
-                rep.copied,
-                rep.skipped
-            )),
+        match mods::sync_mods(
+            &mods_dir,
+            &req.cfg.mods.disabled,
+            &reserved,
+            &req.install.version_dir,
+            &state_path,
+            &backup_root,
+            req.dry_run,
+        ) {
+            Ok(rep) if !rep.conflicts.is_empty() => {
+                for c in &rep.conflicts {
+                    let warning = format!(
+                        "mod conflict on '{}': {}",
+                        c.relative_path.display(),
+                        c.mods.join(", ")
+                    );
+                    report.lines.push(format!("[warn] {warning}"));
+                    report.warnings.push(warning);
+                }
+                planned_font_pack = None;
+            }
+            Ok(rep) => {
+                report.lines.push(format!(
+                    "{} mods: {} copy, {} current, {} restored, {} removed",
+                    if req.dry_run { "[dry-run]" } else { "[ok]" },
+                    rep.copied,
+                    rep.unchanged,
+                    rep.restored,
+                    rep.removed
+                ));
+                for w in rep.warnings {
+                    report.lines.push(format!("[warn] mods: {w}"));
+                    report.warnings.push(format!("mods: {w}"));
+                }
+            }
             Err(e) => {
                 report.lines.push(format!("[warn] mods: {e}"));
                 report.warnings.push(format!("mods: {e}"));
+                planned_font_pack = None;
+            }
+        }
+    }
+
+    if req.cfg.font_swap.enabled {
+        if let Some(pack) = planned_font_pack {
+            if req.dry_run {
+                report.lines.push(format!("[dry-run] font pack: would apply '{pack}'"));
+            } else {
+                match font_swap::apply_font_pack(
+                    &font_packs_dir,
+                    &pack,
+                    &req.install.version_dir,
+                    &font_backup_root,
+                    false,
+                ) {
+                    Ok(rep) => report.lines.push(format!(
+                        "[ok] font pack '{pack}': {} file(s) applied",
+                        rep.applied
+                    )),
+                    Err(e) => {
+                        report.lines.push(format!("[warn] font pack: {e}"));
+                        report.warnings.push(format!("font pack: {e}"));
+                    }
+                }
+            }
+        }
+    } else {
+        match font_swap::revert_font_pack(&req.install.version_dir, &font_backup_root, req.dry_run) {
+            Ok(rep) if rep.reverted > 0 => report.lines.push(format!(
+                "{} font pack: {} file(s) reverted",
+                if req.dry_run { "[dry-run]" } else { "[ok]" },
+                rep.reverted
+            )),
+            Ok(_) => {}
+            Err(e) => {
+                report.lines.push(format!("[warn] font revert: {e}"));
+                report.warnings.push(format!("font revert: {e}"));
             }
         }
     }

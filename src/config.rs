@@ -337,10 +337,15 @@ pub struct Config {
     /// Start hidden in the tray when launched as `ruststrap.exe --ui`.
     pub launch_minimized_to_tray: bool,
     pub active_preset: ConfigPreset,
+    /// Last applied named profile (built-in or custom); legacy configs leave this unset.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub active_profile: Option<String>,
     /// Last saved window rectangle (clamped on startup).
     #[serde(default)]
     pub window_bounds: Option<WindowBounds>,
     pub mods: ModsConfig,
+    #[serde(default)]
+    pub font_swap: FontSwapConfig,
     pub optimizer: OptimizerConfig,
     pub watcher: WatcherConfig,
     pub cleaner: CleanerConfig,
@@ -362,8 +367,10 @@ impl Default for Config {
             close_to_tray: true,
             launch_minimized_to_tray: false,
             active_preset: ConfigPreset::Default,
+            active_profile: None,
             window_bounds: None,
             mods: ModsConfig::default(),
+            font_swap: FontSwapConfig::default(),
             optimizer: OptimizerConfig::default(),
             watcher: WatcherConfig::default(),
             cleaner: CleanerConfig::default(),
@@ -393,12 +400,23 @@ pub fn default_flags() -> BTreeMap<String, FlagValue> {
     flags
 }
 
+/// Configuration for optional local asset overrides.
+#[derive(Debug, Clone, Default, Deserialize, Serialize)]
+#[serde(default)]
+pub struct FontSwapConfig {
+    pub enabled: bool,
+    pub pack: Option<String>,
+}
+
 /// Configuration for mirroring local asset overrides into Roblox.
 #[derive(Debug, Clone, Deserialize, Serialize)]
 #[serde(default)]
 pub struct ModsConfig {
     pub enabled: bool,
     pub dir: PathBuf,
+    /// Per-mod disable list (top-level mod IDs); empty means all mods enabled.
+    #[serde(default)]
+    pub disabled: std::collections::BTreeSet<String>,
 }
 
 impl Default for ModsConfig {
@@ -406,6 +424,7 @@ impl Default for ModsConfig {
         Self {
             enabled: true,
             dir: PathBuf::from("mods"),
+            disabled: std::collections::BTreeSet::new(),
         }
     }
 }
@@ -434,7 +453,7 @@ impl ProcessPriority {
 }
 
 /// System and engine optimizations applied before/after launching Roblox.
-#[derive(Debug, Clone, Deserialize, Serialize)]
+#[derive(Debug, Clone, PartialEq, Deserialize, Serialize)]
 #[serde(default)]
 pub struct OptimizerConfig {
     /// Writes `GpuPreference=2;` (High Performance GPU) in DirectX UserGpuPreferences.
@@ -700,6 +719,14 @@ impl Config {
                 self.flags = flags;
             }
         }
+        self.enforce_borderless_guard();
+    }
+
+    /// Applies a named profile's flags and optimizer settings without touching UI/network/privacy settings.
+    pub fn apply_profile(&mut self, profile: &crate::profiles::Profile) {
+        self.flags = profile.flags.clone();
+        self.optimizer = profile.optimizer.clone();
+        self.active_profile = Some(profile.name.clone());
         self.enforce_borderless_guard();
     }
 }

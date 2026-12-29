@@ -11,12 +11,14 @@ use ruststrap::config::{
     WindowBounds,
 };
 use ruststrap::flags::{self, FlagCheckResult};
+use ruststrap::font_swap;
 use ruststrap::history::SessionHistory;
 use ruststrap::i18n::Key;
 use ruststrap::launch::{self, PlayerLaunchRequest};
 use ruststrap::mods;
 use ruststrap::network::{self, DnsPreset};
 use ruststrap::optimizer;
+use ruststrap::profiles::{self, Profile};
 use ruststrap::roblox;
 use ruststrap::shortcuts::{self, ShortcutLocation, ShortcutSpec};
 use ruststrap::startup;
@@ -24,13 +26,14 @@ use ruststrap::watcher;
 use slint::winit_030::WinitWindowAccessor;
 use slint::{CloseRequestResponse, ComponentHandle, LogicalPosition, LogicalSize, Timer, TimerMode, Weak};
 use std::cell::RefCell;
+use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 use tray::TrayAction;
 use tray::{CloseAction, TrayMenuIds};
-use view_model::{refresh_ui, AppState, StatusLevel, View};
+use view_model::{profile_choices, refresh_ui, selected_profile, AppState, StatusLevel, View};
 
 pub type SharedState = Arc<Mutex<AppState>>;
 
@@ -500,6 +503,7 @@ fn handle_flag_event(ui: &AppWindow, shared: &SharedState, id: &str, value: &str
     let Ok(mut st) = shared.lock() else {
         return;
     };
+    let before_flags = st.cfg.flags.clone();
     match action {
         "toggle" => {
             if st.cfg.flags.remove(key).is_some() {
@@ -514,6 +518,7 @@ fn handle_flag_event(ui: &AppWindow, shared: &SharedState, id: &str, value: &str
                 };
                 st.cfg.flags.insert(key.to_string(), default);
             }
+            record_flag_history(&mut st, &before_flags, "toggle flag");
             st.save_config();
             refresh_ui(ui, &mut st);
         }
@@ -537,6 +542,7 @@ fn handle_flag_event(ui: &AppWindow, shared: &SharedState, id: &str, value: &str
                     };
                     st.cfg.flags.insert(key.to_string(), parsed);
                     st.flag_drafts.remove(key);
+                    record_flag_history(&mut st, &before_flags, "set flag value");
                     st.save_config();
                 }
                 FlagCheckResult::Blocked { reason } | FlagCheckResult::Invalid { reason } => {
@@ -651,6 +657,8 @@ fn handle_row_event(ui: &AppWindow, shared: &SharedState, _context: &str, id: &s
                 "flag_check_value" => st.test_flag_val = value.to_string(),
                 "shortcut_name" => st.shortcut_name = value.to_string(),
                 "shortcut_place_id" => st.shortcut_place_id = value.to_string(),
+                "profile_name" => st.profile_name = value.to_string(),
+                "profile_import" => st.profile_import = value.to_string(),
                 _ => {}
             }
             return;
@@ -663,6 +671,14 @@ fn handle_row_event(ui: &AppWindow, shared: &SharedState, _context: &str, id: &s
                 }
                 "shortcut_place_id" => {
                     st.shortcut_place_id = value.to_string();
+                    refresh_ui(ui, &mut st);
+                }
+                "profile_name" => {
+                    st.profile_name = value.to_string();
+                    refresh_ui(ui, &mut st);
+                }
+                "profile_import" => {
+                    st.profile_import = value.to_string();
                     refresh_ui(ui, &mut st);
                 }
                 "preferred_region" => {
@@ -796,7 +812,36 @@ fn handle_row_event(ui: &AppWindow, shared: &SharedState, _context: &str, id: &s
                 st.shortcut_start_menu = !st.shortcut_start_menu;
                 changed = true;
             }
-            _ => {}
+            "font_swap" => {
+                st.cfg.font_swap.enabled = !st.cfg.font_swap.enabled;
+                if st.cfg.font_swap.enabled && st.cfg.font_swap.pack.is_none() {
+                    let dir = st
+                        .config_path
+                        .parent()
+                        .filter(|p| !p.as_os_str().is_empty())
+                        .map(|d| d.join("fonts"))
+                        .unwrap_or_else(|| PathBuf::from("fonts"));
+                    if let Ok(packs) = font_swap::list_font_packs(&dir) {
+                        st.cfg.font_swap.pack = packs.first().map(|p| p.id.clone());
+                    }
+                }
+                changed = true;
+                save = true;
+            }
+            "xml_fullscreen" => {
+                let current = st.xml_draft.fullscreen.unwrap_or(true);
+                st.xml_draft.fullscreen = Some(!current);
+                changed = true;
+            }
+            _ => {
+                if let Some(mod_id) = id.strip_prefix("mod_toggle:") {
+                    if !st.cfg.mods.disabled.remove(mod_id) {
+                        st.cfg.mods.disabled.insert(mod_id.to_string());
+                    }
+                    changed = true;
+                    save = true;
+                }
+            }
         },
         "click" | "inc" | "dec" => {
             match id {
@@ -860,6 +905,44 @@ fn handle_row_event(ui: &AppWindow, shared: &SharedState, _context: &str, id: &s
                     changed = true;
                     save = true;
                 }
+                "font_pack" => {
+                    let dir = st
+                        .config_path
+                        .parent()
+                        .filter(|p| !p.as_os_str().is_empty())
+                        .map(|d| d.join("fonts"))
+                        .unwrap_or_else(|| PathBuf::from("fonts"));
+                    if let Ok(packs) = font_swap::list_font_packs(&dir) {
+                        if !packs.is_empty() {
+                            let current = st.cfg.font_swap.pack.clone().unwrap_or_default();
+                            let idx = packs
+                                .iter()
+                                .position(|p| p.id == current)
+                                .map(|i| (i + 1) % packs.len())
+                                .unwrap_or(0);
+                            st.cfg.font_swap.pack = Some(packs[idx].id.clone());
+                            changed = true;
+                            save = true;
+                        }
+                    }
+                }
+                "font_revert" => {
+                    if let Some(inst) = st.install.clone() {
+                        let base_dir = st
+                            .config_path
+                            .parent()
+                            .filter(|p| !p.as_os_str().is_empty())
+                            .map(|p| p.to_path_buf())
+                            .unwrap_or_else(|| PathBuf::from("."));
+                        match font_swap::revert_font_pack(&inst.version_dir, &base_dir.join("font_backup"), false) {
+                            Ok(rep) => st.set_status(format!("font pack reverted: {} file(s)", rep.reverted), StatusLevel::Ok),
+                            Err(e) => st.set_status(e, StatusLevel::Err),
+                        }
+                    } else {
+                        st.set_status("no RobloxPlayerBeta.exe found", StatusLevel::Err);
+                    }
+                    changed = true;
+                }
                 "fps_value" => {
                     let delta: i64 = if verb == "inc" { 30 } else { -30 };
                     let next = (i64::from(st.fps_cap_value) + delta).clamp(30, 1000) as u32;
@@ -880,7 +963,21 @@ fn handle_row_event(ui: &AppWindow, shared: &SharedState, _context: &str, id: &s
                 }
                 "vault_volume" => {
                     let delta: f32 = if verb == "inc" { 0.05 } else { -0.05 };
-                    st.master_volume = (st.master_volume + delta).clamp(0.0, 1.0);
+                    let next = (st.xml_draft.master_volume.unwrap_or(st.master_volume) + delta).clamp(0.0, 1.0);
+                    st.master_volume = next;
+                    st.xml_draft.master_volume = Some(next);
+                    changed = true;
+                }
+                "xml_framerate_cap" => {
+                    let delta: i64 = if verb == "inc" { 10 } else { -10 };
+                    let current = st.xml_draft.framerate_cap.unwrap_or(120) as i64;
+                    st.xml_draft.framerate_cap = Some((current + delta).clamp(30, 999) as u32);
+                    changed = true;
+                }
+                "xml_graphics_quality" => {
+                    let delta: i64 = if verb == "inc" { 1 } else { -1 };
+                    let current = st.xml_draft.graphics_quality_level.unwrap_or(10) as i64;
+                    st.xml_draft.graphics_quality_level = Some((current + delta).clamp(0, 21) as u32);
                     changed = true;
                 }
                 "ui_scale" => {
@@ -893,8 +990,136 @@ fn handle_row_event(ui: &AppWindow, shared: &SharedState, _context: &str, id: &s
                 "preset_competitive" => apply_preset(&mut st, ConfigPreset::Competitive, &mut changed, &mut save),
                 "preset_laptop" => apply_preset(&mut st, ConfigPreset::LaptopBattery, &mut changed, &mut save),
                 "preset_default" => apply_preset(&mut st, ConfigPreset::Default, &mut changed, &mut save),
+                "profile_select" => {
+                    let choices = profile_choices(&st);
+                    if !choices.is_empty() {
+                        let idx = choices
+                            .iter()
+                            .position(|p| p.name.eq_ignore_ascii_case(st.profile_selected.trim()))
+                            .map(|i| (i + 1) % choices.len())
+                            .unwrap_or(0);
+                        st.profile_selected = choices[idx].name.clone();
+                    }
+                    changed = true;
+                }
+                "profile_apply" => {
+                    let choices = profile_choices(&st);
+                    if let Some(profile) = selected_profile(&st, &choices).cloned() {
+                        let before = st.cfg.flags.clone();
+                        st.cfg.apply_profile(&profile);
+                        record_flag_history(&mut st, &before, "apply profile");
+                        st.profile_selected = profile.name.clone();
+                        st.fps_cap_enabled = st.cfg.optimizer.fps_cap.is_some();
+                        if let Some(cap) = st.cfg.optimizer.fps_cap {
+                            st.fps_cap_value = cap;
+                        }
+                        st.set_status(format!("applied profile {}", profile.name), StatusLevel::Ok);
+                    }
+                    changed = true;
+                    save = true;
+                }
+                "profile_clone" => {
+                    let choices = profile_choices(&st);
+                    if let Some(profile) = selected_profile(&st, &choices).cloned() {
+                        let name = if st.profile_name.trim().is_empty() {
+                            format!("{} Copy", profile.name)
+                        } else {
+                            st.profile_name.trim().to_string()
+                        };
+                        let mut copy = profile.clone();
+                        copy.name = name;
+                        match profiles::validate_profile(&copy, &st.allowlist) {
+                            Ok(()) => {
+                                st.profile_store.upsert(copy);
+                                match st.profile_store.save(&st.config_path) {
+                                    Ok(()) => {
+                                        st.profile_selected = st.profile_store.custom.last().map(|p| p.name.clone()).unwrap_or_default();
+                                        st.set_status("profile cloned", StatusLevel::Ok);
+                                    }
+                                    Err(e) => st.set_status(e, StatusLevel::Err),
+                                }
+                            }
+                            Err(e) => st.set_status(e, StatusLevel::Err),
+                        }
+                    }
+                    changed = true;
+                }
+                "profile_save" => {
+                    let name = st.profile_name.trim().to_string();
+                    if name.is_empty() {
+                        st.set_status("enter a profile name first", StatusLevel::Warn);
+                    } else {
+                        let profile = Profile {
+                            schema_version: profiles::PROFILE_SCHEMA_VERSION,
+                            name: name.clone(),
+                            flags: st.cfg.flags.clone(),
+                            optimizer: st.cfg.optimizer.clone(),
+                        };
+                        match profiles::validate_profile(&profile, &st.allowlist) {
+                            Ok(()) => {
+                                st.profile_store.upsert(profile);
+                                match st.profile_store.save(&st.config_path) {
+                                    Ok(()) => {
+                                        st.profile_selected = name;
+                                        st.set_status("profile saved", StatusLevel::Ok);
+                                    }
+                                    Err(e) => st.set_status(e, StatusLevel::Err),
+                                }
+                            }
+                            Err(e) => st.set_status(e, StatusLevel::Err),
+                        }
+                    }
+                    changed = true;
+                }
+                "profile_delete" => {
+                    let name = st.profile_selected.clone();
+                    if st.profile_store.remove(&name) {
+                        match st.profile_store.save(&st.config_path) {
+                            Ok(()) => {
+                                st.profile_selected.clear();
+                                st.set_status("custom profile deleted", StatusLevel::Ok);
+                            }
+                            Err(e) => st.set_status(e, StatusLevel::Err),
+                        }
+                    } else {
+                        st.set_status("built-in profiles cannot be deleted", StatusLevel::Warn);
+                    }
+                    changed = true;
+                }
+                "profile_export" => {
+                    let choices = profile_choices(&st);
+                    if let Some(profile) = selected_profile(&st, &choices).cloned() {
+                        match profiles::export_profile_json(&profile, &st.allowlist) {
+                            Ok(json) => {
+                                view_model::clipboard_text(&json);
+                                st.set_status("profile JSON copied", StatusLevel::Ok);
+                            }
+                            Err(e) => st.set_status(e, StatusLevel::Err),
+                        }
+                    }
+                    changed = true;
+                }
+                "profile_import_apply" => {
+                    match profiles::import_profile_json(&st.profile_import, &st.allowlist) {
+                        Ok(profile) => {
+                            st.profile_store.upsert(profile.clone());
+                            match st.profile_store.save(&st.config_path) {
+                                Ok(()) => {
+                                    st.profile_import.clear();
+                                    st.profile_selected = profile.name.clone();
+                                    st.set_status(format!("imported profile {}", profile.name), StatusLevel::Ok);
+                                }
+                                Err(e) => st.set_status(e, StatusLevel::Err),
+                            }
+                        }
+                        Err(e) => st.set_status(e, StatusLevel::Err),
+                    }
+                    changed = true;
+                }
                 "apply_intel_preset" => {
+                    let before = st.cfg.flags.clone();
                     st.cfg.flags = ruststrap::hardware::intel_igpu_flag_preset();
+                    record_flag_history(&mut st, &before, "apply Intel iGPU preset");
                     st.set_status("applied Intel iGPU flag preset", StatusLevel::Ok);
                     changed = true;
                     save = true;
@@ -927,25 +1152,17 @@ fn handle_row_event(ui: &AppWindow, shared: &SharedState, _context: &str, id: &s
                     if st.import_buf.trim().is_empty() {
                         st.set_status("paste a JSON object of flags first", StatusLevel::Warn);
                     } else {
-                        match cleaner::parse_flags_import(&st.import_buf) {
+                        let before = st.cfg.flags.clone();
+                        match flags::import_flags_json(&st.import_buf, &st.allowlist) {
                             Ok(parsed) => {
-                                let mut applied = 0usize;
-                                let mut blocked = 0usize;
+                                let applied = parsed.len();
                                 for (k, v) in parsed {
-                                    match flags::check_flag(&k, &v, &st.allowlist) {
-                                        FlagCheckResult::Allowed { .. } => {
-                                            st.cfg.flags.insert(k, v);
-                                            applied += 1;
-                                        }
-                                        FlagCheckResult::Blocked { .. } | FlagCheckResult::Invalid { .. } => blocked += 1,
-                                    }
+                                    st.cfg.flags.insert(k, v);
                                 }
                                 st.import_err = None;
                                 st.import_buf.clear();
-                                st.set_status(
-                                    format!("imported {applied} flag(s), rejected {blocked}"),
-                                    if blocked == 0 { StatusLevel::Ok } else { StatusLevel::Warn },
-                                );
+                                record_flag_history(&mut st, &before, "import flags JSON");
+                                st.set_status(format!("imported {applied} flag(s)"), StatusLevel::Ok);
                                 save = true;
                             }
                             Err(e) => {
@@ -953,6 +1170,32 @@ fn handle_row_event(ui: &AppWindow, shared: &SharedState, _context: &str, id: &s
                                 st.set_status(e, StatusLevel::Err);
                             }
                         }
+                    }
+                    changed = true;
+                }
+                "flags_rollback" => {
+                    let history = flags::load_history(&st.config_path);
+                    if let Some(index) = history.snapshots.len().checked_sub(1) {
+                        match flags::rollback_flags(&st.config_path, index, &st.allowlist) {
+                            Ok(snapshot) => {
+                                let before = st.cfg.flags.clone();
+                                st.cfg.flags = snapshot;
+                                record_flag_history(&mut st, &before, "rollback flags");
+                                st.set_status("flags rolled back", StatusLevel::Ok);
+                                save = true;
+                            }
+                            Err(e) => st.set_status(e, StatusLevel::Err),
+                        }
+                    }
+                    changed = true;
+                }
+                "flags_export" => {
+                    match flags::export_flags_json(&st.cfg.flags, &st.allowlist) {
+                        Ok(json) => {
+                            view_model::clipboard_text(&json);
+                            st.set_status("flags JSON copied", StatusLevel::Ok);
+                        }
+                        Err(e) => st.set_status(e, StatusLevel::Err),
                     }
                     changed = true;
                 }
@@ -1122,6 +1365,19 @@ fn handle_row_event(ui: &AppWindow, shared: &SharedState, _context: &str, id: &s
                     st.clean_targets = cleaner::scan_clean_targets(st.cfg.cleaner.min_age_days);
                     changed = true;
                 }
+                "clean_dry_run" => {
+                    let rep = cleaner::run_cleanup(st.cfg.cleaner.min_age_days, true);
+                    st.set_status(
+                        format!(
+                            "dry run: {} file(s), {} dir(s), {} eligible",
+                            rep.removed_files,
+                            rep.removed_dirs,
+                            cleaner::format_bytes(rep.freed_bytes)
+                        ),
+                        StatusLevel::Neutral,
+                    );
+                    changed = true;
+                }
                 "clean_files" => {
                     let rep = cleaner::run_cleanup(st.cfg.cleaner.min_age_days, false);
                     let msg = format!(
@@ -1176,6 +1432,20 @@ fn handle_row_event(ui: &AppWindow, shared: &SharedState, _context: &str, id: &s
                     }
                     changed = true;
                 }
+                "xml_apply" => {
+                    match cleaner::apply_xml_settings(&st.xml_draft, false) {
+                        Ok(changes) => {
+                            st.xml_vault = cleaner::inspect_xml_vault().ok();
+                            st.xml_draft = cleaner::read_settings_xml().unwrap_or(st.xml_draft.clone());
+                            st.set_status(
+                                format!("XML updated: {} field(s)", changes.len()),
+                                StatusLevel::Ok,
+                            );
+                        }
+                        Err(e) => st.set_status(e, StatusLevel::Err),
+                    }
+                    changed = true;
+                }
                 "vault_save_volume" => {
                     match cleaner::set_master_volume(st.master_volume) {
                         Ok(true) => {
@@ -1206,6 +1476,7 @@ fn handle_row_event(ui: &AppWindow, shared: &SharedState, _context: &str, id: &s
                                 .as_ref()
                                 .and_then(|x| x.master_volume)
                                 .unwrap_or(st.master_volume);
+                            st.xml_draft = cleaner::read_settings_xml().unwrap_or(st.xml_draft.clone());
                             st.set_status("restored XML from .bak", StatusLevel::Ok);
                         }
                         Err(e) => st.set_status(e, StatusLevel::Err),
@@ -1223,12 +1494,40 @@ fn handle_row_event(ui: &AppWindow, shared: &SharedState, _context: &str, id: &s
                 "sync_mods" => {
                     if let Some(inst) = st.install.clone() {
                         let mods_dir = st.cfg.resolve_mods_dir(&st.config_path);
-                        match mods::mirror_mods(&mods_dir, &inst.version_dir, false) {
+                        let base_dir = st
+                            .config_path
+                            .parent()
+                            .filter(|p| !p.as_os_str().is_empty())
+                            .map(|p| p.to_path_buf())
+                            .unwrap_or_else(|| PathBuf::from("."));
+                        match mods::sync_mods(
+                            &mods_dir,
+                            &st.cfg.mods.disabled,
+                            &std::collections::BTreeSet::new(),
+                            &inst.version_dir,
+                            &base_dir.join("mod_state.json"),
+                            &base_dir.join("mod_backups"),
+                            false,
+                        ) {
+                            Ok(rep) if !rep.conflicts.is_empty() => {
+                                st.set_status(
+                                    format!("{} mod conflict(s): sync blocked", rep.conflicts.len()),
+                                    StatusLevel::Err,
+                                );
+                            }
                             Ok(rep) => {
                                 st.mod_count = mods::count_mod_files(&mods_dir);
+                                let mut msg = format!(
+                                    "mods synced: {} copied, {} current, {} restored, {} removed",
+                                    rep.copied, rep.unchanged, rep.restored, rep.removed
+                                );
+                                for w in &rep.warnings {
+                                    msg.push_str(" | ");
+                                    msg.push_str(w);
+                                }
                                 st.set_status(
-                                    format!("synced: {} copied, {} current", rep.copied, rep.skipped),
-                                    StatusLevel::Ok,
+                                    msg,
+                                    if rep.warnings.is_empty() { StatusLevel::Ok } else { StatusLevel::Warn },
                                 );
                             }
                             Err(e) => st.set_status(e, StatusLevel::Err),
@@ -1261,13 +1560,22 @@ fn handle_row_event(ui: &AppWindow, shared: &SharedState, _context: &str, id: &s
     }
 }
 
+fn record_flag_history(st: &mut AppState, before: &BTreeMap<String, FlagValue>, note: &str) {
+    if let Ok(history) = flags::record_flag_change(&st.config_path, before, &st.cfg.flags, note) {
+        st.flag_history = history;
+    }
+}
+
 fn apply_preset(
     st: &mut AppState,
     preset: ConfigPreset,
     changed: &mut bool,
     save: &mut bool,
 ) {
+    let before = st.cfg.flags.clone();
     st.cfg.apply_preset(preset);
+    st.cfg.active_profile = Some(profiles::builtin_for_preset(preset).name);
+    record_flag_history(st, &before, "apply preset");
     st.fps_cap_enabled = st.cfg.optimizer.fps_cap.is_some();
     if let Some(cap) = st.cfg.optimizer.fps_cap {
         st.fps_cap_value = cap;

@@ -1,5 +1,6 @@
 use crate::config::FlagValue;
 use crate::roblox;
+use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -440,6 +441,204 @@ fn truncate_line(s: &str, max_chars: usize) -> String {
     out
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FlagValueKind {
+    Int,
+    Bool,
+    String,
+}
+
+#[derive(Debug, Clone, Copy)]
+pub struct FlagInfo {
+    pub name: &'static str,
+    pub description: &'static str,
+    pub kind: FlagValueKind,
+}
+
+const FLAG_INFO: &[FlagInfo] = &[
+    FlagInfo {
+        name: "DFIntCSGLevelOfDetailSwitchingDistance",
+        description: "Distance where Roblox simplifies distant CSG geometry; higher keeps detail farther away.",
+        kind: FlagValueKind::Int,
+    },
+    FlagInfo {
+        name: "DFIntCSGLevelOfDetailSwitchingDistanceL12",
+        description: "LOD switching distance for lower-detail CSG levels.",
+        kind: FlagValueKind::Int,
+    },
+    FlagInfo {
+        name: "DFIntCSGLevelOfDetailSwitchingDistanceL23",
+        description: "LOD switching distance for medium-detail CSG levels.",
+        kind: FlagValueKind::Int,
+    },
+    FlagInfo {
+        name: "DFIntCSGLevelOfDetailSwitchingDistanceL34",
+        description: "LOD switching distance for high-detail CSG levels.",
+        kind: FlagValueKind::Int,
+    },
+    FlagInfo {
+        name: "FIntGrassMovementReducedMotionFactor",
+        description: "Reduces grass motion; 0 disables grass movement.",
+        kind: FlagValueKind::Int,
+    },
+    FlagInfo {
+        name: "DFFlagDisableDPIScale",
+        description: "Disables Roblox DPI scaling; may sharpen or shrink the UI on high-DPI screens.",
+        kind: FlagValueKind::Bool,
+    },
+];
+
+pub fn describe_flag(name: &str) -> Option<&'static FlagInfo> {
+    FLAG_INFO.iter().find(|info| info.name == name)
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FlagChange {
+    pub key: String,
+    pub before: Option<FlagValue>,
+    pub after: Option<FlagValue>,
+}
+
+/// Computes the key-level diff between the current and desired flag maps.
+pub fn preview_diff(
+    current: &BTreeMap<String, FlagValue>,
+    desired: &BTreeMap<String, FlagValue>,
+) -> Vec<FlagChange> {
+    let mut keys: BTreeSet<&String> = current.keys().collect();
+    keys.extend(desired.keys());
+    keys.into_iter()
+        .filter_map(|key| {
+            let before = current.get(key).cloned();
+            let after = desired.get(key).cloned();
+            (before != after).then(|| FlagChange {
+                key: key.clone(),
+                before,
+                after,
+            })
+        })
+        .collect()
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FlagSnapshot {
+    pub timestamp_unix: u64,
+    pub note: String,
+    pub flags: BTreeMap<String, FlagValue>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct FlagHistory {
+    pub snapshots: Vec<FlagSnapshot>,
+}
+
+pub const MAX_FLAG_HISTORY: usize = 50;
+pub const MAX_FLAG_IMPORT_BYTES: usize = 64 * 1024;
+
+pub fn history_path(config_path: &Path) -> PathBuf {
+    config_path
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .map(|d| d.join("flags_history.json"))
+        .unwrap_or_else(|| PathBuf::from("flags_history.json"))
+}
+
+pub fn load_history(config_path: &Path) -> FlagHistory {
+    fs::read_to_string(history_path(config_path))
+        .ok()
+        .and_then(|s| serde_json::from_str(&s).ok())
+        .unwrap_or_default()
+}
+
+fn unix_now() -> u64 {
+    SystemTime::now()
+        .duration_since(SystemTime::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs()
+}
+
+/// Records the pre-change flag snapshot when something actually changed. Oldest entries are dropped.
+pub fn record_flag_change(
+    config_path: &Path,
+    before: &BTreeMap<String, FlagValue>,
+    after: &BTreeMap<String, FlagValue>,
+    note: &str,
+) -> Result<FlagHistory, String> {
+    if before == after {
+        return Ok(load_history(config_path));
+    }
+    let mut history = load_history(config_path);
+    history.snapshots.push(FlagSnapshot {
+        timestamp_unix: unix_now(),
+        note: note.to_string(),
+        flags: before.clone(),
+    });
+    if history.snapshots.len() > MAX_FLAG_HISTORY {
+        let drain = history.snapshots.len() - MAX_FLAG_HISTORY;
+        history.snapshots.drain(..drain);
+    }
+    crate::persist::atomic_write_json(&history_path(config_path), &history)?;
+    Ok(history)
+}
+
+/// Returns the snapshot to restore after validating every flag against the current allowlist.
+pub fn rollback_flags(
+    config_path: &Path,
+    index: usize,
+    allowlist: &Allowlist,
+) -> Result<BTreeMap<String, FlagValue>, String> {
+    let history = load_history(config_path);
+    let snapshot = history
+        .snapshots
+        .get(index)
+        .ok_or_else(|| "flag history entry not found".to_string())?;
+    for (key, value) in &snapshot.flags {
+        match check_flag(key, value, allowlist) {
+            FlagCheckResult::Allowed { .. } => {}
+            FlagCheckResult::Blocked { reason } | FlagCheckResult::Invalid { reason } => {
+                return Err(format!("cannot rollback: flag '{key}' rejected: {reason}"));
+            }
+        }
+    }
+    Ok(snapshot.flags.clone())
+}
+
+/// Strict import: oversized, invalid-type, or non-allowlisted flags reject the entire document.
+pub fn import_flags_json(
+    raw: &str,
+    allowlist: &Allowlist,
+) -> Result<BTreeMap<String, FlagValue>, String> {
+    if raw.len() > MAX_FLAG_IMPORT_BYTES {
+        return Err(format!("flag import exceeds {MAX_FLAG_IMPORT_BYTES} bytes"));
+    }
+    let parsed: BTreeMap<String, FlagValue> =
+        serde_json::from_str(raw.trim()).map_err(|e| format!("invalid flag JSON: {e}"))?;
+    for (key, value) in &parsed {
+        match check_flag(key, value, allowlist) {
+            FlagCheckResult::Allowed { .. } => {}
+            FlagCheckResult::Blocked { reason } | FlagCheckResult::Invalid { reason } => {
+                return Err(format!("flag '{key}' rejected: {reason}"));
+            }
+        }
+    }
+    Ok(parsed)
+}
+
+/// Exports only allowlist-valid flags as pretty JSON; invalid configuration is rejected.
+pub fn export_flags_json(
+    flags: &BTreeMap<String, FlagValue>,
+    allowlist: &Allowlist,
+) -> Result<String, String> {
+    let (allowed, rejected) = filter_allowlisted(flags, allowlist);
+    if !rejected.is_empty() {
+        return Err(format!("cannot export invalid flags: {}", rejected.join(", ")));
+    }
+    let mut body = serde_json::to_string_pretty(&allowed)
+        .map_err(|e| format!("failed to serialize flags: {e}"))?;
+    body.push('\n');
+    Ok(body)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -559,5 +758,76 @@ mod tests {
         let picked = find_latest_log(&dir).unwrap();
         let _ = fs::remove_dir_all(&dir);
         assert_eq!(picked, player_log);
+    }
+
+    #[test]
+    fn descriptions_exist_for_every_builtin_allowlist_flag() {
+        for key in DEFAULT_ALLOWED_FLAGS {
+            let info = describe_flag(key).unwrap_or_else(|| panic!("missing description for {key}"));
+            assert!(!info.description.trim().is_empty());
+        }
+    }
+
+    #[test]
+    fn import_rejects_oversize_nested_and_non_allowlisted() {
+        let allowlist = Allowlist::built_in();
+        let oversize = format!("{{\"x\":\"{}\"}}", "a".repeat(MAX_FLAG_IMPORT_BYTES + 1));
+        assert!(import_flags_json(&oversize, &allowlist).is_err());
+        assert!(import_flags_json(r#"{"DFIntCSGLevelOfDetailSwitchingDistance":{"nested":1}}"#, &allowlist).is_err());
+        assert!(import_flags_json(r#"{"NotAllowedFlag":true}"#, &allowlist).is_err());
+        let ok = import_flags_json(r#"{"DFIntCSGLevelOfDetailSwitchingDistance":250}"#, &allowlist).unwrap();
+        assert_eq!(ok.len(), 1);
+    }
+
+    #[test]
+    fn preview_diff_reports_added_changed_removed() {
+        let mut a = BTreeMap::new();
+        a.insert("A".to_string(), FlagValue::Int(1));
+        a.insert("B".to_string(), FlagValue::Int(2));
+        let mut b = BTreeMap::new();
+        b.insert("B".to_string(), FlagValue::Int(3));
+        b.insert("C".to_string(), FlagValue::Int(4));
+        let diff = preview_diff(&a, &b);
+        assert_eq!(diff.len(), 3);
+        assert!(diff.iter().any(|d| d.key == "A" && d.before.is_some() && d.after.is_none()));
+        assert!(diff.iter().any(|d| d.key == "B" && d.before == Some(FlagValue::Int(2)) && d.after == Some(FlagValue::Int(3))));
+        assert!(diff.iter().any(|d| d.key == "C" && d.before.is_none() && d.after.is_some()));
+    }
+
+    #[test]
+    fn rollback_rejects_snapshot_with_newly_blocked_flag() {
+        let dir = std::env::temp_dir().join(format!("ruststrap_flags_rollback_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let cfg = dir.join("config.toml");
+        let mut old = BTreeMap::new();
+        old.insert("DFIntCSGLevelOfDetailSwitchingDistance".to_string(), FlagValue::Int(200));
+        let new = BTreeMap::new();
+        let history = record_flag_change(&cfg, &old, &new, "clear").unwrap();
+        assert_eq!(history.snapshots.len(), 1);
+        let allowlist = Allowlist::built_in();
+        assert!(rollback_flags(&cfg, 0, &allowlist).is_ok());
+        // A restricted allowlist rejects the snapshot instead of bypassing validation.
+        let restricted = Allowlist {
+            entries: BTreeSet::new(),
+            source: AllowlistSource::BuiltIn,
+        };
+        assert!(rollback_flags(&cfg, 0, &restricted).is_err());
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn history_caps_at_fifty_snapshots() {
+        let dir = std::env::temp_dir().join(format!("ruststrap_flags_history_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let cfg = dir.join("config.toml");
+        for i in 0..60 {
+            let before = BTreeMap::from([("A".to_string(), FlagValue::Int(i))]);
+            let after = BTreeMap::from([("A".to_string(), FlagValue::Int(i + 1))]);
+            record_flag_change(&cfg, &before, &after, "step").unwrap();
+        }
+        assert_eq!(load_history(&cfg).snapshots.len(), MAX_FLAG_HISTORY);
+        let _ = fs::remove_dir_all(dir);
     }
 }
