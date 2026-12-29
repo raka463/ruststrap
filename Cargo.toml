@@ -1,6 +1,6 @@
 [package]
 name = "ruststrap"
-version = "0.1.0"
+version = "0.3.0"
 edition = "2024"
 description = "A fast, low-memory Windows Roblox bootstrapper inspired by Bloxstrap"
 license = "MIT"

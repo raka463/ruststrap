@@ -1,4 +1,4 @@
-import { Theme, UiRow, InfoChip, HistoryRow, CleanRow, ProbeRow, FlagRow } from "theme.slint";
+import { Theme, UiRow, InfoChip, HistoryRow, CleanRow, ProbeRow, FlagRow, ServerRow } from "theme.slint";
 export { Theme } from "theme.slint";
 import { Sidebar } from "components/Sidebar.slint";
 import { Card, Reveal } from "components/Card.slint";
@@ -76,6 +76,9 @@ export component AppWindow inherits Window {
     in-out property <[CleanRow]> cleaner-rows;
     in-out property <[ProbeRow]> probe-rows;
     in-out property <[FlagRow]> flag-rows;
+    in-out property <[ServerRow]> server-rows;
+    in-out property <[string]> tuning-lines;
+    in-out property <string> honesty-note: "Roblox hides server IPs before joining, so ruststrap cannot force an initial region.";
     in-out property <[string]> launch-log;
     in-out property <[string]> watcher-log;
     in-out property <[string]> diag-lines;
@@ -200,6 +203,7 @@ export component AppWindow inherits Window {
                                 flags-title: root.flags-title;
                                 verify-lines: root.verify-lines;
                                 verify-title: root.verify-title;
+                                tuning-lines: root.tuning-lines;
                                 row-event(kind, id, value) => { root.ui-event("perf-row", kind + "|" + id, value); }
                                 flag-event(key, action, value) => { root.ui-event("flag", action + "|" + key, value); }
                             }
@@ -217,9 +221,12 @@ export component AppWindow inherits Window {
                                 history-title: root.history-title;
                                 history-empty: root.history-empty;
                                 watcher-log-title: root.watcher-log-title;
+                                server-rows: root.server-rows;
+                                honesty-note: root.honesty-note;
                                 row-event(kind, id, value) => { root.ui-event("network-row", kind + "|" + id, value); }
                                 history-event(id, action) => { root.ui-event("history", id, action); }
                                 filter-edited(text) => { root.filter-edited(text); }
+                                server-join(id) => { root.ui-event("server-join", id, ""); }
                             }
                         }
 

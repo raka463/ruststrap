@@ -5,21 +5,28 @@ mod theme;
 mod tray;
 mod view_model;
 
+use ruststrap::background_apps;
 use ruststrap::cleaner;
 use ruststrap::config::{
     AccentMode, ConfigPreset, FlagValue, Language, ProcessPriority, ThemeMode, UiDensity,
     WindowBounds,
 };
+use ruststrap::diagnostics;
 use ruststrap::flags::{self, FlagCheckResult};
 use ruststrap::font_swap;
-use ruststrap::history::SessionHistory;
+use ruststrap::history::{self, SessionHistory};
 use ruststrap::i18n::Key;
-use ruststrap::launch::{self, PlayerLaunchRequest};
+use ruststrap::launch;
 use ruststrap::mods;
 use ruststrap::network::{self, DnsPreset};
 use ruststrap::optimizer;
+use ruststrap::persist;
 use ruststrap::profiles::{self, Profile};
+use ruststrap::release_check;
+use ruststrap::reset;
 use ruststrap::roblox;
+use ruststrap::servers;
+use ruststrap::shell;
 use ruststrap::shortcuts::{self, ShortcutLocation, ShortcutSpec};
 use ruststrap::startup;
 use ruststrap::watcher;
@@ -331,29 +338,61 @@ fn wire_callbacks(ui: &AppWindow, weak: Weak<AppWindow>, shared: SharedState) {
 }
 
 fn launch_player(ui: &AppWindow, shared: &SharedState, dry_run: bool) {
+    launch_target(ui, shared, dry_run, None, None)
+}
+
+/// Launches the configured GUI target. Rejoin links always force Player with the URL argument.
+fn launch_target(
+    ui: &AppWindow,
+    shared: &SharedState,
+    dry_run: bool,
+    forced_target: Option<launch::LaunchTarget>,
+    forced_args: Option<&[String]>,
+) {
     let Ok(mut st) = shared.lock() else {
         return;
     };
-    let Some(install) = st.install.clone() else {
-        st.set_status("no RobloxPlayerBeta.exe found", StatusLevel::Err);
+    let target = forced_target.unwrap_or(if st.cfg.prefer_studio {
+        launch::LaunchTarget::Studio
+    } else {
+        launch::LaunchTarget::Player
+    });
+    let install = match target {
+        launch::LaunchTarget::Player => st.install.clone(),
+        launch::LaunchTarget::Studio => st.studio_install.clone(),
+    };
+    let Some(install) = install else {
+        let msg = match target {
+            launch::LaunchTarget::Player => "no RobloxPlayerBeta.exe found".to_string(),
+            launch::LaunchTarget::Studio => st
+                .studio_install_err
+                .clone()
+                .unwrap_or_else(|| "no RobloxStudioBeta.exe found".to_string()),
+        };
+        st.set_status(msg, StatusLevel::Err);
         refresh_ui(ui, &mut st);
         return;
     };
-    let report = launch::run_player(PlayerLaunchRequest {
+    let empty: [String; 0] = [];
+    let args = forced_args.unwrap_or(&empty);
+    let report = launch::run_launch(launch::LaunchRequest {
         cfg: &st.cfg,
         config_path: &st.config_path,
         allowlist: &st.allowlist,
         install: &install,
         hardware: &st.hw,
-        args: &[],
+        args,
         dry_run,
+        target,
     });
     match report {
         Ok(report) => {
             st.launch_log = report.lines;
             if let Some(pid) = report.pid {
-                st.ledger_count = cleaner::StateLedger::load_count(&st.config_path);
-                st.roblox_running = optimizer::is_roblox_running();
+                if target == launch::LaunchTarget::Player {
+                    st.ledger_count = cleaner::StateLedger::load_count(&st.config_path);
+                    st.roblox_running = optimizer::is_roblox_running();
+                }
                 st.set_status(format!("launched pid {pid}"), StatusLevel::Ok);
             } else if dry_run {
                 st.set_status("dry run complete", StatusLevel::Ok);
@@ -400,6 +439,23 @@ fn handle_ui_event(ui: &AppWindow, shared: &SharedState, kind: &str, id: &str, v
         }
         "flag" => handle_flag_event(ui, shared, id, value),
         "history" => handle_history_event(ui, shared, id, value),
+        "server-join" => {
+            let result = {
+                let Ok(st) = shared.lock() else {
+                    return;
+                };
+                let Ok(place_id) = st.server_place_id.trim().parse::<u64>() else {
+                    return;
+                };
+                servers::join_instance_url(place_id, id).and_then(|url| shell::open_url(&url))
+            };
+            if let Err(e) = result {
+                if let Ok(mut st) = shared.lock() {
+                    st.set_status(e, StatusLevel::Err);
+                    refresh_ui(ui, &mut st);
+                }
+            }
+        }
         "onboarding" => handle_onboarding_event(ui, shared, id),
         "onboarding-row" | "row" | "perf-row" | "network-row" | "storage-row" | "settings-row" => {
             handle_row_event(ui, shared, kind, id, value);
@@ -460,37 +516,13 @@ fn handle_history_event(ui: &AppWindow, shared: &SharedState, id: &str, action: 
         }
         "rejoin" => {
             let args = [SessionHistory::rejoin_url(place_id)];
-            {
-                let Ok(mut st) = shared.lock() else {
-                    return;
-                };
-                let Some(install) = st.install.clone() else {
-                    st.set_status("no RobloxPlayerBeta.exe found", StatusLevel::Err);
-                    refresh_ui(ui, &mut st);
-                    return;
-                };
-                let report = launch::run_player(PlayerLaunchRequest {
-                    cfg: &st.cfg,
-                    config_path: &st.config_path,
-                    allowlist: &st.allowlist,
-                    install: &install,
-                    hardware: &st.hw,
-                    args: &args,
-                    dry_run: false,
-                });
-                match report {
-                    Ok(report) => {
-                        st.launch_log = report.lines;
-                        if let Some(pid) = report.pid {
-                            st.ledger_count = cleaner::StateLedger::load_count(&st.config_path);
-                            st.roblox_running = optimizer::is_roblox_running();
-                            st.set_status(format!("launched pid {pid}"), StatusLevel::Ok);
-                        }
-                    }
-                    Err(e) => st.set_status(e, StatusLevel::Err),
-                }
-                refresh_ui(ui, &mut st);
-            }
+            launch_target(
+                ui,
+                shared,
+                false,
+                Some(launch::LaunchTarget::Player),
+                Some(&args),
+            );
         }
         _ => {}
     }
@@ -632,6 +664,98 @@ fn handle_row_event(ui: &AppWindow, shared: &SharedState, _context: &str, id: &s
             );
             return;
         }
+        "server_refresh" => {
+            start_server_refresh(ui, shared, ui.as_weak());
+            return;
+        }
+        "tuning_dns_benchmark" => {
+            start_lines_action(
+                ui,
+                shared,
+                ui.as_weak(),
+                "benchmarking DNS",
+                move || {
+                    network::benchmark_dns().map(|rows| {
+                        rows.into_iter()
+                            .map(|r| {
+                                format!(
+                                    "{}: avg {} · jitter {} · {} failure(s)",
+                                    r.label,
+                                    r.avg_ms.map(|v| format!("{v:.1} ms")).unwrap_or_else(|| "—".into()),
+                                    r.jitter_ms.map(|v| format!("{v:.1} ms")).unwrap_or_else(|| "—".into()),
+                                    r.failures
+                                )
+                            })
+                            .collect()
+                    })
+                },
+            );
+            return;
+        }
+        "tuning_background" => {
+            start_lines_action(
+                ui,
+                shared,
+                ui.as_weak(),
+                "scanning background impact (read-only)",
+                move || {
+                    background_apps::scan_background_apps().map(|rows| {
+                        rows.into_iter()
+                            .map(|r| {
+                                format!(
+                                    "{}  {}  {}",
+                                    match r.source {
+                                        background_apps::BackgroundSource::Startup => "STARTUP",
+                                        background_apps::BackgroundSource::RunningProcess => "PROCESS",
+                                    },
+                                    r.name,
+                                    r.memory_bytes
+                                        .map(|b| format!("{:.1} MB", b as f64 / 1_048_576.0))
+                                        .unwrap_or_else(|| "—".into())
+                                )
+                            })
+                            .collect()
+                    })
+                },
+            );
+            return;
+        }
+        "place_lookup" => {
+            let place_id = {
+                let Ok(st) = shared.lock() else {
+                    return;
+                };
+                match st.place_lookup_id.trim().parse::<u64>() {
+                    Ok(id) if id > 0 => id,
+                    _ => return,
+                }
+            };
+            start_net_action(ui, shared, ui.as_weak(), "looking up place", move || {
+                network::lookup_place_info(place_id).map(|i| {
+                    format!(
+                        "{} — {}",
+                        i.name.unwrap_or_else(|| format!("Place {place_id}")),
+                        i.creator.unwrap_or_else(|| "unknown creator".into())
+                    )
+                })
+            });
+            return;
+        }
+        "release_check" => {
+            start_net_action(ui, shared, ui.as_weak(), "checking for updates", move || {
+                release_check::check_latest(env!("CARGO_PKG_VERSION")).map(|c| {
+                    if c.is_newer {
+                        format!(
+                            "update available: v{}",
+                            c.latest.map(|l| l.version).unwrap_or_default()
+                        )
+                    } else {
+                        "ruststrap is up to date".to_string()
+                    }
+                })
+            });
+            return;
+        }
         _ => {}
     }
 
@@ -659,6 +783,8 @@ fn handle_row_event(ui: &AppWindow, shared: &SharedState, _context: &str, id: &s
                 "shortcut_place_id" => st.shortcut_place_id = value.to_string(),
                 "profile_name" => st.profile_name = value.to_string(),
                 "profile_import" => st.profile_import = value.to_string(),
+                "server_place_id" => st.server_place_id = value.to_string(),
+                "place_lookup_id" => st.place_lookup_id = value.to_string(),
                 _ => {}
             }
             return;
@@ -679,6 +805,14 @@ fn handle_row_event(ui: &AppWindow, shared: &SharedState, _context: &str, id: &s
                 }
                 "profile_import" => {
                     st.profile_import = value.to_string();
+                    refresh_ui(ui, &mut st);
+                }
+                "server_place_id" => {
+                    st.server_place_id = value.to_string();
+                    refresh_ui(ui, &mut st);
+                }
+                "place_lookup_id" => {
+                    st.place_lookup_id = value.to_string();
                     refresh_ui(ui, &mut st);
                 }
                 "preferred_region" => {
@@ -789,6 +923,11 @@ fn handle_row_event(ui: &AppWindow, shared: &SharedState, _context: &str, id: &s
                 changed = true;
                 save = true;
             }
+            "studio_target" => {
+                st.cfg.prefer_studio = !st.cfg.prefer_studio;
+                changed = true;
+                save = true;
+            }
             "start_with_windows" => {
                 let target = !st.startup_enabled;
                 match startup::set_enabled(target) {
@@ -831,6 +970,15 @@ fn handle_row_event(ui: &AppWindow, shared: &SharedState, _context: &str, id: &s
             "xml_fullscreen" => {
                 let current = st.xml_draft.fullscreen.unwrap_or(true);
                 st.xml_draft.fullscreen = Some(!current);
+                changed = true;
+            }
+            "discord_rpc" => {
+                if option_env!("RUSTSTRAP_DISCORD_CLIENT_ID").is_none() {
+                    st.set_status("Discord RPC unavailable: build has no client ID", StatusLevel::Err);
+                } else {
+                    st.cfg.discord_rpc.enabled = !st.cfg.discord_rpc.enabled;
+                    save = true;
+                }
                 changed = true;
             }
             _ => {
@@ -1202,7 +1350,95 @@ fn handle_row_event(ui: &AppWindow, shared: &SharedState, _context: &str, id: &s
                 "flag_check_key" | "flag_check_value" => {
                     changed = true;
                 }
-                "shortcut_name" | "shortcut_place_id" => {
+                "shortcut_name" | "shortcut_place_id" | "server_place_id" | "place_lookup_id" => {
+                    changed = true;
+                }
+                "server_hop" => {
+                    let current_job = st.watcher_status.as_ref().map(|s| s.job_id.clone());
+                    let place = st.server_place_id.trim().parse::<u64>().ok().filter(|v| *v > 0);
+                    match (place, servers::pick_hop_candidate(&st.servers, current_job.as_deref()).cloned()) {
+                        (Some(place), Some(candidate)) => {
+                            let job = candidate.game_instance_id.clone();
+                            match servers::join_instance_url(place, &job) {
+                                Ok(url) => match shell::open_url(&url) {
+                                    Ok(()) => st.set_status(
+                                        format!("hopping to server {job}"),
+                                        StatusLevel::Ok,
+                                    ),
+                                    Err(e) => st.set_status(e, StatusLevel::Err),
+                                },
+                                Err(e) => st.set_status(e, StatusLevel::Err),
+                            }
+                        }
+                        _ => st.set_status("no alternate server available; refresh the list", StatusLevel::Warn),
+                    }
+                    changed = true;
+                }
+                "tuning_priority_apply" => {
+                    match optimizer::apply_priority_to_running_roblox(st.cfg.optimizer.process_priority) {
+                        Ok(ids) if ids.is_empty() => st.set_status("no running RobloxPlayerBeta.exe found", StatusLevel::Warn),
+                        Ok(ids) => st.set_status(
+                            format!("priority applied to {} Roblox process(es)", ids.len()),
+                            StatusLevel::Ok,
+                        ),
+                        Err(e) => st.set_status(e, StatusLevel::Err),
+                    }
+                    changed = true;
+                }
+                "tuning_game_mode" => {
+                    match shell::open_url("ms-settings:gaming-gamemode") {
+                        Ok(()) => st.set_status("opened Windows Game Mode settings", StatusLevel::Ok),
+                        Err(e) => st.set_status(e, StatusLevel::Err),
+                    }
+                    changed = true;
+                }
+                "history_export_csv" | "history_export_json" => {
+                    let base = st.config_path.parent().filter(|p| !p.as_os_str().is_empty()).map(|p| p.to_path_buf()).unwrap_or_else(|| PathBuf::from("."));
+                    let entries: Vec<_> = st.history.entries.clone();
+                    let (path, result) = if id == "history_export_csv" {
+                        (base.join("session_history_export.csv"), Ok(history::export_sessions_csv(&entries)))
+                    } else {
+                        (base.join("session_history_export.json"), history::export_sessions_json(&entries))
+                    };
+                    match result.and_then(|body| persist::atomic_write(&path, body.as_bytes())) {
+                        Ok(()) => st.set_status(format!("exported sessions to {}", path.display()), StatusLevel::Ok),
+                        Err(e) => st.set_status(e, StatusLevel::Err),
+                    }
+                    changed = true;
+                }
+                "history_import_logs" => {
+                    let logs_dir = roblox::logs_dir().unwrap_or_else(|_| PathBuf::from("."));
+                    let imported = history::import_player_logs(&logs_dir, 20, 512 * 1024);
+                    let mut added = 0usize;
+                    for entry in imported {
+                        if !st.history.entries.iter().any(|e| e.timestamp_unix == entry.timestamp_unix && e.job_id == entry.job_id && e.ip == entry.ip) {
+                            st.history.push(entry);
+                            added += 1;
+                        }
+                    }
+                    let _ = st.history.save(&st.config_path);
+                    st.refresh_history_filter();
+                    st.set_status(format!("imported {added} session(s) from local logs"), StatusLevel::Ok);
+                    changed = true;
+                }
+                "reset_wizard" => {
+                    if !st.reset_wizard_confirm {
+                        st.reset_wizard_confirm = true;
+                        st.set_status("click Reset wizard again to confirm full revert", StatusLevel::Warn);
+                    } else {
+                        st.reset_wizard_confirm = false;
+                        let backup = st.backup_path.clone();
+                        let cfg_path = st.config_path.clone();
+                        let steps = reset::run_full_reset(&mut st.cfg, &cfg_path, &backup);
+                        let done = steps.iter().filter(|s| s.status == reset::ResetStatus::Done).count();
+                        let failed = steps.iter().filter(|s| s.status == reset::ResetStatus::Failed).count();
+                        st.uri_registered = roblox::is_protocol_handler_registered();
+                        st.startup_enabled = startup::is_enabled().unwrap_or(false);
+                        st.set_status(
+                            format!("reset wizard complete: {done} done, {failed} failed"),
+                            if failed == 0 { StatusLevel::Ok } else { StatusLevel::Warn },
+                        );
+                    }
                     changed = true;
                 }
                 "shortcuts" => {
@@ -1313,7 +1549,7 @@ fn handle_row_event(ui: &AppWindow, shared: &SharedState, _context: &str, id: &s
                     }
                 }
                 "copy_diag" => {
-                    let text = view_model::diagnostics_text(&st);
+                    let text = diagnostics::build_redacted_diagnostics(&st.cfg, &st.config_path, &st.hw);
                     view_model::clipboard_text(&text);
                     st.set_status_key(Key::StoreDiagCopied, StatusLevel::Ok);
                     changed = true;
@@ -1582,6 +1818,90 @@ fn apply_preset(
     }
     *changed = true;
     *save = true;
+}
+
+fn start_server_refresh(ui: &AppWindow, shared: &SharedState, weak: Weak<AppWindow>) {
+    let place_id = {
+        let Ok(mut st) = shared.lock() else {
+            return;
+        };
+        if st.action_busy {
+            return;
+        }
+        let Ok(place_id) = st.server_place_id.trim().parse::<u64>() else {
+            return;
+        };
+        if place_id == 0 {
+            return;
+        }
+        st.action_busy = true;
+        st.set_status("fetching public servers...", StatusLevel::Neutral);
+        refresh_ui(ui, &mut st);
+        place_id
+    };
+    let state = shared.clone();
+    thread::spawn(move || {
+        let result = servers::fetch_public_servers(place_id);
+        let _ = weak.upgrade_in_event_loop(move |ui| {
+            if let Ok(mut st) = state.lock() {
+                st.action_busy = false;
+                match result {
+                    Ok(rows) => {
+                        st.servers = rows;
+                        let n = st.servers.len();
+                        st.set_status(format!("loaded {n} public server(s)"), StatusLevel::Ok);
+                    }
+                    Err(e) => {
+                        st.servers.clear();
+                        st.set_status(e, StatusLevel::Err);
+                    }
+                }
+                refresh_ui(&ui, &mut st);
+            }
+        });
+    });
+}
+
+fn start_lines_action<F>(
+    ui: &AppWindow,
+    shared: &SharedState,
+    weak: Weak<AppWindow>,
+    label: &str,
+    f: F,
+) where
+    F: FnOnce() -> Result<Vec<String>, String> + Send + 'static,
+{
+    {
+        let Ok(mut st) = shared.lock() else {
+            return;
+        };
+        if st.action_busy {
+            return;
+        }
+        st.action_busy = true;
+        st.set_status(format!("{label}..."), StatusLevel::Neutral);
+        refresh_ui(ui, &mut st);
+    }
+    let state = shared.clone();
+    thread::spawn(move || {
+        let result = f();
+        let _ = weak.upgrade_in_event_loop(move |ui| {
+            if let Ok(mut st) = state.lock() {
+                st.action_busy = false;
+                match result {
+                    Ok(lines) => {
+                        st.set_status(
+                            lines.first().cloned().unwrap_or_else(|| "done".into()),
+                            StatusLevel::Ok,
+                        );
+                        st.tuning_lines = lines;
+                    }
+                    Err(e) => st.set_status(e, StatusLevel::Err),
+                }
+                refresh_ui(&ui, &mut st);
+            }
+        });
+    });
 }
 
 fn start_network_probe(ui: &AppWindow, shared: &SharedState, weak: Weak<AppWindow>) {

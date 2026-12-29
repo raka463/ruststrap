@@ -4,39 +4,46 @@
 
 # ruststrap
 
-A fast, lightweight, low-memory Windows Roblox bootstrapper written in Rust with a dual-mode architecture: headless protocol launcher for `roblox-player:` URIs and a minimalist Industrial / Swiss Utility `egui` interface.
+A fast, lightweight, low-memory Windows Roblox bootstrapper written in Rust. Core logic is UI-agnostic; the native desktop UI is built with **Slint** (winit + FemtoVG OpenGL, no WebView). **UI powered by Slint.**
 
 ## Modes & CLI Flags
 
 | Command | Behavior |
 |---|---|
-| `ruststrap.exe` or `--ui` | Opens the compact `egui` control panel (Launch, Client & Flags, Network, Mods). |
-| `ruststrap.exe "roblox-player:..."` | Headless mode: applies tweaks/flags/mods, launches `RobloxPlayerBeta.exe`, sets priority, exits immediately. |
-| `--dry-run` | Logs every bootstrapper action without modifying files, registry, or launching Roblox. |
-| `--register` | Binds `HKCU\Software\Classes\roblox-player\shell\open\command` to `ruststrap.exe`. |
-| `--unregister` | Removes the `HKCU\Software\Classes\roblox-player` handler key. |
-| `--verify-flags` | Scans the newest `.log` in `%LocalAppData%\Roblox\logs` and reports accepted vs. rejected configured FastFlags. |
+| `ruststrap.exe`, `--ui`, or `--ui --minimized` | Opens the native Slint control panel (Home, Performance, Network, Storage, Settings) or starts hidden in the tray. |
+| `ruststrap.exe "roblox-player:..."` | Headless launcher: applies allowlisted flags, transactional mods/font swaps, optimizer settings, launches `RobloxPlayerBeta.exe`, sets priority, and starts the watcher when needed. |
+| `--dry-run` | Logs planned actions without modifying files, registry, or launching Roblox. |
+| `--studio` | Launches Roblox Studio without applying Player FastFlags, mods, optimizer, power plan, watcher, or ledger. |
+| `--rejoin <placeId>` | Validates a positive place ID and opens `roblox://experiences/start?placeId=...`. |
+| `--register` / `--unregister` | Binds or removes the `roblox-player:` protocol handler. |
+| `--verify-flags` | Scans the newest local Roblox log for accepted vs rejected FastFlags. |
+| `--watch --pid <pid>` | Internal watcher subprocess for region popup, history, power-plan revert, and opt-in Discord RPC. |
 
-## Modules
+## v0.3.0 Highlights
 
-- `src/config.rs` — Reads and atomically saves `config.toml` (GPU, FSO, priority `Normal`/`AboveNormal`/`High`, FPS cap, mods, flags).
-- `src/roblox.rs` — Finds the newest `RobloxPlayerBeta.exe` under `%LocalAppData%\Roblox\Versions` (skipping folders containing `RobloxStudioBeta.exe`), manages URI registration, and forwards launch args.
-- `src/flags.rs` — Strict allowlist (`DFIntCSGLevelOfDetailSwitchingDistance*`, `FIntGrassMovementReducedMotionFactor`) with optional `allowlist.json` override (JSON string array), `check_flag` (`Allowed`/`Blocked`/`Invalid`), atomic `ClientAppSettings.json` writes, and Roblox log verification.
-- `src/mods.rs` — Recursively mirrors `./mods` into the active Roblox version directory (skipping up-to-date files).
-- `src/optimizer.rs` — Sets `GpuPreference=2;`, disables Fullscreen Optimizations (preserving existing `AppCompatFlags\Layers`), sets process priority (never `Realtime`), and updates `FramerateCap` in `%LocalAppData%\Roblox\GlobalBasicSettings_13.xml`.
-- `src/network.rs` — Background read-only probes (DNS lookup, 5-sample TCP latency/jitter to `www.roblox.com:443` and `assetgame.roblox.com:443`, active adapter/link speed, TCP auto-tuning/RSS, Firewall rule) plus opt-in actions with DNS backup/revert (UAC prompted only on click).
-- `src/ui.rs` — Matte `#0E0E10` Industrial / Swiss Utility `egui` UI with `modern-egui` + `egui-phosphor`.
+- **Slint UI:** Dark/Light/AMOLED, six accents, densities, UI scale, crisp borders, Reduce animations, settings descriptions with Impact and safety badges, animated rail/toggles/pulse.
+- **Profiles & presets:** Built-in Reset to Default, Balanced, Competitive, Visual, Battery Saver plus named custom profiles with validated JSON import/export.
+- **FastFlag Studio:** strict allowlist-only edits, descriptions, preview diff, timestamped history, one-click rollback, log verification, JSON import/export.
+- **Mods & fonts:** per-mod enable/disable, conflict detection, atomic sync, backups/restore, rollback on disable; font pack swap restricted to existing Roblox font files.
+- **Safe XML vault:** edits MasterVolume, FramerateCap, GraphicsQualityLevel, Fullscreen with exact diff preview, `.bak` protection, and refusal while Roblox runs.
+- **Cache cleaner:** per-folder sizes for logs, HTTP cache, textures, temp, downloads, storage, and superseded versions; dry-run and selected-path safety.
+- **Server tools:** read-only region monitor/toast/badge, public server picker with players and ping/FPS when available, one-click `gameInstanceId` join, and honest “Hop if wrong region” (no forced region lock).
+- **Real tuning:** per-app high-performance GPU, AboveNormal/High priority (never Realtime), FSO toggle, read-only Game Mode status, reversible power plan, DNS benchmark with backup guard, read-only background impact list.
+- **Utilities:** reset wizard, redacted diagnostics export, manual GitHub release check, Start with Windows, desktop/Start Menu shortcuts (including `--rejoin` shortcuts), opt-in Discord Rich Presence (when built with `RUSTSTRAP_DISCORD_CLIENT_ID`), session history stats/search/CSV/JSON export.
+
+## Safety Notes
+
+- Never disables TCP auto-tuning; never uses `Realtime` priority; no RAM-clearing loops or sketchy registry “FPS boosters”.
+- FastFlags are always validated against the strict allowlist. Optional `allowlist.json` next to `config.toml` follows the existing explicit override behavior.
+- Ruststrap's DNS rollback aborts if original DNS cannot be read/parsed; reset-wizard rollback skips legacy or externally changed DNS backups.
+- No telemetry. Network features are opt-in or explicit-click only.
 
 ## Build & Test
 
 ```powershell
 cargo check
-cargo test
+cargo test --no-fail-fast
 cargo build --release
 ```
 
-## Notes
-
-- Running `cargo check` inside restricted environments may require loading MSVC `vcvars64.bat`.
-- `network.rs` never disables TCP auto-tuning; it only warns and offers to restore `normal` if currently disabled.
-- Optional `allowlist.json` placed next to `config.toml` (or cwd) overrides the built-in FastFlag allowlist.
+See `docs/performance/v0.3.0-slint-benchmark.md`, `docs/adr/0001-slint-windows-backend.md`, `THIRD_PARTY_NOTICES.md`, and `docs/release/v0.3.0-checklist.md`.

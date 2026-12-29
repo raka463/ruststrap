@@ -1,5 +1,6 @@
 use crate::config::{OptimizerConfig, ProcessPriority};
 use crate::roblox;
+use serde::{Deserialize, Serialize};
 use std::fs;
 use std::path::Path;
 
@@ -662,6 +663,161 @@ pub fn reg_delete_tree(subkey: &str) -> Result<(), String> {
     Ok(())
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum GameModeStatus {
+    Enabled,
+    Disabled,
+    Unknown,
+}
+
+pub fn parse_game_mode_value(value: Option<u32>) -> GameModeStatus {
+    match value {
+        Some(1) => GameModeStatus::Enabled,
+        Some(0) => GameModeStatus::Disabled,
+        _ => GameModeStatus::Unknown,
+    }
+}
+
+#[cfg(windows)]
+fn reg_get_dword(subkey: &str, value_name: &str) -> Option<u32> {
+    use windows::Win32::Foundation::ERROR_SUCCESS;
+    use windows::Win32::System::Registry::{HKEY_CURRENT_USER, RRF_RT_REG_DWORD, RegGetValueW};
+    use windows::core::PCWSTR;
+    let sub = to_wide_null(subkey);
+    let name = to_wide_null(value_name);
+    let mut data = 0u32;
+    let mut size = size_of::<u32>() as u32;
+    let status = unsafe {
+        RegGetValueW(
+            HKEY_CURRENT_USER,
+            PCWSTR::from_raw(sub.as_ptr()),
+            PCWSTR::from_raw(name.as_ptr()),
+            RRF_RT_REG_DWORD,
+            None,
+            Some(&mut data as *mut _ as *mut std::ffi::c_void),
+            Some(&mut size),
+        )
+    };
+    (status == ERROR_SUCCESS).then_some(data)
+}
+
+/// Read-only Windows Game Mode status (never writes the GameBar registry key).
+pub fn game_mode_status() -> GameModeStatus {
+    #[cfg(windows)]
+    {
+        parse_game_mode_value(reg_get_dword(r"Software\Microsoft\GameBar", "AutoGameModeEnabled"))
+    }
+    #[cfg(not(windows))]
+    {
+        GameModeStatus::Unknown
+    }
+}
+
+/// Reads the current per-app GPU preference value if present.
+pub fn gpu_preference_status(exe_path: &Path) -> Option<String> {
+    #[cfg(windows)]
+    {
+        reg_get_sz(GPU_PREFS_SUBKEY, Some(&exe_path.to_string_lossy()))
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = exe_path;
+        None
+    }
+}
+
+/// Reads whether ruststrap's fullscreen-optimizations-disable token is present.
+pub fn fso_status(exe_path: &Path) -> bool {
+    #[cfg(windows)]
+    {
+        reg_get_sz(APP_COMPAT_LAYERS_SUBKEY, Some(&exe_path.to_string_lossy()))
+            .map(|v| {
+                v.split_whitespace()
+                    .any(|t| t.eq_ignore_ascii_case(DISABLE_FSO_FLAG))
+            })
+            .unwrap_or(false)
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = exe_path;
+        false
+    }
+}
+
+/// Applies a safe priority class to currently running Roblox Player processes only.
+#[cfg(windows)]
+pub fn apply_priority_to_running_roblox(priority: crate::config::ProcessPriority) -> Result<Vec<u32>, String> {
+    use windows::Win32::Foundation::CloseHandle;
+    use windows::Win32::System::Diagnostics::ToolHelp::{
+        CreateToolhelp32Snapshot, PROCESSENTRY32W, Process32FirstW, Process32NextW, TH32CS_SNAPPROCESS,
+    };
+    let mut changed = Vec::new();
+    unsafe {
+        let snapshot = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0)
+            .map_err(|e| format!("process snapshot failed: {e}"))?;
+        let mut entry = PROCESSENTRY32W { dwSize: size_of::<PROCESSENTRY32W>() as u32, ..Default::default() };
+        if Process32FirstW(snapshot, &mut entry).is_ok() {
+            loop {
+                let name = String::from_utf16_lossy(
+                    &entry.szExeFile[..entry.szExeFile.iter().position(|c| *c == 0).unwrap_or(entry.szExeFile.len())],
+                );
+                if name.eq_ignore_ascii_case("RobloxPlayerBeta.exe") {
+                    if set_process_priority(entry.th32ProcessID, priority).is_ok() {
+                        changed.push(entry.th32ProcessID);
+                    }
+                }
+                if Process32NextW(snapshot, &mut entry).is_err() {
+                    break;
+                }
+            }
+        }
+        let _ = CloseHandle(snapshot);
+    }
+    Ok(changed)
+}
+
+#[cfg(not(windows))]
+pub fn apply_priority_to_running_roblox(_priority: crate::config::ProcessPriority) -> Result<Vec<u32>, String> {
+    Err("only supported on Windows".to_string())
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PowerPlanBackup {
+    pub previous_guid: String,
+    pub applied_guid: String,
+}
+
+pub fn should_restore_power_plan(current: Option<&str>, applied: &str) -> bool {
+    current.is_some_and(|c| c.eq_ignore_ascii_case(applied))
+}
+
+pub fn save_power_backup(path: &Path, previous_guid: &str, applied_guid: &str) -> Result<(), String> {
+    crate::persist::atomic_write_json(
+        path,
+        &PowerPlanBackup {
+            previous_guid: previous_guid.to_string(),
+            applied_guid: applied_guid.to_string(),
+        },
+    )
+}
+
+/// Restores the previous plan only when the active plan is still the one ruststrap applied.
+pub fn restore_power_plan_backup(path: &Path) -> Result<Option<String>, String> {
+    let raw = match fs::read_to_string(path) {
+        Ok(raw) => raw,
+        Err(_) => return Ok(None),
+    };
+    let backup: PowerPlanBackup =
+        serde_json::from_str(&raw).map_err(|e| format!("invalid power backup: {e}"))?;
+    let current = get_active_power_plan_guid();
+    if !should_restore_power_plan(current.as_deref(), &backup.applied_guid) {
+        return Ok(None);
+    }
+    set_active_power_plan(&backup.previous_guid)?;
+    let _ = fs::remove_file(path);
+    Ok(Some(backup.previous_guid))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -761,5 +917,37 @@ mod tests {
         assert!(!write_fps_cap(&dir.join("Missing.xml"), 120, false).unwrap());
 
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn process_priority_has_no_realtime_variant() {
+        for p in ProcessPriority::ALL {
+            assert!(!p.as_label().to_ascii_lowercase().contains("realtime"));
+            assert!(!p.as_label().to_ascii_lowercase().contains("real-time"));
+        }
+    }
+
+    #[test]
+    fn power_recovery_only_when_current_matches_applied() {
+        assert!(should_restore_power_plan(Some("abc"), "ABC"));
+        assert!(!should_restore_power_plan(Some("other"), "abc"));
+        assert!(!should_restore_power_plan(None, "abc"));
+        let dir = std::env::temp_dir().join(format!("ruststrap_power_test_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("power_backup.json");
+        save_power_backup(&path, "prev", "applied").unwrap();
+        let parsed: PowerPlanBackup = serde_json::from_str(&fs::read_to_string(&path).unwrap()).unwrap();
+        assert_eq!(parsed.previous_guid, "prev");
+        assert_eq!(parsed.applied_guid, "applied");
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn game_mode_status_parses_enabled_disabled_unknown() {
+        assert_eq!(parse_game_mode_value(Some(1)), GameModeStatus::Enabled);
+        assert_eq!(parse_game_mode_value(Some(0)), GameModeStatus::Disabled);
+        assert_eq!(parse_game_mode_value(None), GameModeStatus::Unknown);
+        assert_eq!(parse_game_mode_value(Some(2)), GameModeStatus::Unknown);
     }
 }

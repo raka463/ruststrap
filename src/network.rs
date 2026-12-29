@@ -78,10 +78,29 @@ pub struct NetworkDiagnostics {
 }
 
 /// Stored DNS state for one-click revert.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 struct AdapterDnsBackup {
     was_dhcp: bool,
     servers: Vec<String>,
+    #[serde(default)]
+    applied_servers: Vec<String>,
+}
+
+/// Summary of one explicit DNS benchmark row.
+#[derive(Debug, Clone, PartialEq)]
+pub struct DnsBenchmarkResult {
+    pub label: String,
+    pub samples_ms: Vec<f64>,
+    pub avg_ms: Option<f64>,
+    pub jitter_ms: Option<f64>,
+    pub failures: usize,
+}
+
+/// Minimal public place information returned by the opt-in lookup.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PlaceInfo {
+    pub name: Option<String>,
+    pub creator: Option<String>,
 }
 
 /// Runs read-only diagnostics (safe to execute on a background thread).
@@ -305,7 +324,61 @@ pub fn set_dns_preset(
          netsh interface ipv4 add dnsservers name=\"{esc}\" {secondary} index=2 validate=no"
     );
     run_elevated_cmd(&cmd)?;
+    let mut map = load_backups(backup_path);
+    if let Some(entry) = map.get_mut(adapter) {
+        entry.applied_servers = vec![primary.to_string(), secondary.to_string()];
+        save_backups(backup_path, &map);
+    }
     Ok(format!("DNS set to {} on {adapter}", preset.label()))
+}
+
+/// True only when a backup records what ruststrap applied and current DNS still matches it.
+fn dns_should_revert(backup: &AdapterDnsBackup, current: &AdapterDnsBackup) -> bool {
+    if backup.applied_servers.is_empty() || current.was_dhcp {
+        return false;
+    }
+    if current.servers.len() != backup.applied_servers.len() {
+        return false;
+    }
+    current
+        .servers
+        .iter()
+        .zip(backup.applied_servers.iter())
+        .all(|(a, b)| a == b)
+}
+
+fn read_current_dns(adapter: &str) -> Result<AdapterDnsBackup, String> {
+    let esc_ps = adapter.replace('\'', "''");
+    let script = format!(
+        "$out = netsh interface ipv4 show dnsservers name='{esc_ps}'; \
+         $dhcp = ($out -match 'DHCP').Count -gt 0; \
+         $ips = [regex]::Matches(($out -join ' '), '\\b\\d{{1,3}}(\\.\\d{{1,3}}){{3}}\\b') | ForEach-Object {{ $_.Value }}; \
+         @{{ was_dhcp = $dhcp; servers = @($ips); applied_servers = @() }} | ConvertTo-Json -Compress"
+    );
+    let raw = run_hidden("powershell", &["-NoProfile", "-Command", &script])
+        .ok_or_else(|| "failed to read current DNS settings; no changes made".to_string())?;
+    parse_dns_backup(&raw)
+}
+
+/// Strict rollback used by the reset wizard: skips legacy backups and externally changed DNS.
+pub fn revert_dns_strict(adapter: &str, backup_path: &Path) -> Result<String, String> {
+    let map = load_backups(backup_path);
+    let backup = map
+        .get(adapter)
+        .ok_or_else(|| "no DNS backup recorded for this adapter".to_string())?;
+    if backup.applied_servers.is_empty() {
+        return Err("legacy DNS backup has no applied-state record; skipped for safety".into());
+    }
+    let current = read_current_dns(adapter)?;
+    if !dns_should_revert(backup, &current) {
+        return Err("current DNS differs from what ruststrap applied; backup kept".into());
+    }
+    revert_dns(adapter, backup_path)
+}
+
+/// Returns adapters that have a DNS backup file entry.
+pub fn backup_adapters(backup_path: &Path) -> Vec<String> {
+    load_backups(backup_path).keys().cloned().collect()
 }
 
 /// Reverts the adapter's DNS to the backed-up state (or DHCP if none) (requires UAC).
@@ -351,11 +424,13 @@ fn ensure_dns_backup(adapter: &str, backup_path: &Path) -> Result<(), String> {
         "$out = netsh interface ipv4 show dnsservers name='{esc_ps}'; \
          $dhcp = ($out -match 'DHCP').Count -gt 0; \
          $ips = [regex]::Matches(($out -join ' '), '\\b\\d{{1,3}}(\\.\\d{{1,3}}){{3}}\\b') | ForEach-Object {{ $_.Value }}; \
-         @{{ was_dhcp = $dhcp; servers = @($ips) }} | ConvertTo-Json -Compress"
+         @{{ was_dhcp = $dhcp; servers = @($ips); applied_servers = @() }} | ConvertTo-Json -Compress"
     );
-    let raw = run_hidden("powershell", &["-NoProfile", "-Command", &script])
-        .ok_or_else(|| "failed to read current DNS settings; no changes made".to_string())?;
-    let backup = parse_dns_backup(&raw)?;
+    let backup = read_current_dns(adapter).or_else(|_| {
+        let raw = run_hidden("powershell", &["-NoProfile", "-Command", &script])
+            .ok_or_else(|| "failed to read current DNS settings; no changes made".to_string())?;
+        parse_dns_backup(&raw)
+    })?;
     map.insert(adapter.to_string(), backup);
     save_backups(backup_path, &map);
     Ok(())
@@ -409,6 +484,107 @@ fn run_elevated_cmd(_command_line: &str) -> Result<(), String> {
     Err("only supported on Windows".to_string())
 }
 
+/// Parses JSON returned by the opt-in place lookup, ignoring unexpected fields and oversized data.
+pub fn parse_place_info_json(raw: &str) -> Result<PlaceInfo, String> {
+    if raw.len() > 64 * 1024 {
+        return Err("place info response exceeded 64 KiB".into());
+    }
+    let value: serde_json::Value =
+        serde_json::from_str(raw).map_err(|e| format!("invalid place info JSON: {e}"))?;
+    let name = value
+        .get("name")
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(|s| s.chars().take(120).collect::<String>());
+    let creator = value
+        .get("creator")
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(|s| s.chars().take(120).collect::<String>());
+    Ok(PlaceInfo { name, creator })
+}
+
+#[cfg(windows)]
+fn run_hidden_env(script: &str, envs: &[(&str, String)]) -> Result<String, String> {
+    let mut cmd = Command::new("powershell");
+    cmd.args(["-NoProfile", "-NonInteractive", "-Command", script]);
+    for (k, v) in envs {
+        cmd.env(k, v);
+    }
+    cmd.creation_flags(CREATE_NO_WINDOW);
+    let out = cmd.output().map_err(|e| format!("failed to run lookup: {e}"))?;
+    if !out.status.success() {
+        return Err("lookup failed (offline, timeout, or API error)".into());
+    }
+    Ok(String::from_utf8_lossy(&out.stdout).trim().to_string())
+}
+
+/// Explicit-click opt-in place lookup; gracefully returns an error when offline.
+pub fn lookup_place_info(place_id: u64) -> Result<PlaceInfo, String> {
+    if place_id == 0 {
+        return Err("place ID must be greater than zero".into());
+    }
+    #[cfg(windows)]
+    {
+        let script = "$ProgressPreference='SilentlyContinue'; try { $u = Invoke-RestMethod -Uri ('https://apis.roblox.com/universes/v1/places/' + $env:RS_PLACE + '/universe') -TimeoutSec 5; $g = Invoke-RestMethod -Uri ('https://games.roblox.com/v1/games?universeIds=' + $u.universeId) -TimeoutSec 5; $d = $g.data[0]; @{ name = $d.name; creator = $d.creator.name } | ConvertTo-Json -Compress } catch { Write-Error $_.Exception.Message; exit 1 }";
+        let raw = run_hidden_env(script, &[("RS_PLACE", place_id.to_string())])?;
+        parse_place_info_json(&raw)
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = place_id;
+        Err("only supported on Windows".to_string())
+    }
+}
+
+pub fn summarize_dns_samples(label: &str, samples: Vec<f64>, failures: usize) -> DnsBenchmarkResult {
+    let (_, avg, _, jitter) = compute_probe_stats(&samples);
+    DnsBenchmarkResult {
+        label: label.to_string(),
+        samples_ms: samples,
+        avg_ms: avg,
+        jitter_ms: jitter,
+        failures,
+    }
+}
+
+/// Parses the line format returned by the PowerShell DNS benchmark helper.
+pub fn parse_dns_benchmark_output(raw: &str) -> Vec<DnsBenchmarkResult> {
+    let mut out = Vec::new();
+    for line in raw.lines() {
+        let mut parts = line.split('|');
+        let Some(label) = parts.next() else { continue };
+        let samples_raw = parts.next().unwrap_or("");
+        let failures = parts.next().and_then(|v| v.trim().parse::<usize>().ok()).unwrap_or(0);
+        if label.trim().is_empty() {
+            continue;
+        }
+        let samples: Vec<f64> = samples_raw
+            .split(',')
+            .filter_map(|s| s.trim().parse::<f64>().ok())
+            .filter(|v| v.is_finite() && *v >= 0.0)
+            .collect();
+        out.push(summarize_dns_samples(label.trim(), samples, failures));
+    }
+    out
+}
+
+/// Explicit-click DNS benchmark; read-only, changes no adapter settings.
+pub fn benchmark_dns() -> Result<Vec<DnsBenchmarkResult>, String> {
+    #[cfg(windows)]
+    {
+        let script = "$ProgressPreference='SilentlyContinue'; $targets=@(@{l='Current';s=$null},@{l='Cloudflare';s='1.1.1.1'},@{l='Google';s='8.8.8.8'}); foreach($t in $targets){ $s=@(); $fail=0; for($i=0;$i -lt 5;$i++){ $sw=[Diagnostics.Stopwatch]::StartNew(); try { if($t.s){ Resolve-DnsName -Name 'www.roblox.com' -Type A -Server $t.s -DnsOnly -QuickTimeout -ErrorAction Stop | Out-Null } else { Resolve-DnsName -Name 'www.roblox.com' -Type A -DnsOnly -QuickTimeout -ErrorAction Stop | Out-Null }; $s += [math]::Round($sw.Elapsed.TotalMilliseconds,2) } catch { $fail++ } }; Write-Output ($t.l + '|' + ($s -join ',') + '|' + $fail) }";
+        let raw = run_hidden_env(script, &[])?;
+        Ok(parse_dns_benchmark_output(&raw))
+    }
+    #[cfg(not(windows))]
+    {
+        Err("only supported on Windows".to_string())
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -449,5 +625,47 @@ Receive Window Auto-Tuning Level    : disabled
         assert!(parse_firewall_rule_exists(
             "Rule Name: ruststrap\nAction: Allow\n"
         ));
+    }
+
+    #[test]
+    fn place_info_parser_ignores_unexpected_fields_and_oversize() {
+        let info = parse_place_info_json(r#"{"name":"  Test Game ","creator":"Creator","extra":123}"#).unwrap();
+        assert_eq!(info.name.as_deref(), Some("Test Game"));
+        assert_eq!(info.creator.as_deref(), Some("Creator"));
+        assert!(parse_place_info_json(&"x".repeat(65 * 1024)).is_err());
+    }
+
+    #[test]
+    fn benchmark_stats_match_fixture() {
+        let rows = parse_dns_benchmark_output("Current|10,20,15|0\nCloudflare|12|1\n");
+        assert_eq!(rows.len(), 2);
+        assert!((rows[0].avg_ms.unwrap() - 15.0).abs() < 1e-6);
+        assert!((rows[0].jitter_ms.unwrap() - 7.5).abs() < 1e-6);
+        assert_eq!(rows[1].failures, 1);
+    }
+
+    #[test]
+    fn dns_revert_plans_skip_legacy_or_changed_adapters() {
+        let legacy = AdapterDnsBackup { was_dhcp: true, servers: vec![], applied_servers: vec![] };
+        let current_dhcp = AdapterDnsBackup { was_dhcp: true, servers: vec![], applied_servers: vec![] };
+        assert!(!dns_should_revert(&legacy, &current_dhcp));
+        let backup = AdapterDnsBackup {
+            was_dhcp: false,
+            servers: vec!["9.9.9.9".into()],
+            applied_servers: vec!["1.1.1.1".into(), "1.0.0.1".into()],
+        };
+        let matching = AdapterDnsBackup {
+            was_dhcp: false,
+            servers: vec!["1.1.1.1".into(), "1.0.0.1".into()],
+            applied_servers: vec![],
+        };
+        assert!(dns_should_revert(&backup, &matching));
+        let changed = AdapterDnsBackup {
+            was_dhcp: false,
+            servers: vec!["8.8.8.8".into(), "8.8.4.4".into()],
+            applied_servers: vec![],
+        };
+        assert!(!dns_should_revert(&backup, &changed));
+        let _ = (legacy.applied_servers, current_dhcp.applied_servers);
     }
 }

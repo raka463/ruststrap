@@ -40,6 +40,7 @@ export component OnboardingView inherits Rectangle {
             content-height: content.preferred-height;
 
             content := VerticalLayout {
+                width: root.width - Theme.space-l * 4;
                 Card {
                     SettingsList {
                         rows: root.rows;

@@ -11,6 +11,8 @@ export component PerformanceView inherits Rectangle {
     in property <string> flags-title: "ALLOWLISTED FLAGS";
     in property <[string]> verify-lines;
     in property <string> verify-title: "LAST LOG CHECK";
+    in property <[string]> tuning-lines;
+    in property <string> tuning-title: "TUNING & BACKGROUND IMPACT";
     callback row-event(string, string, string);
     callback flag-event(string, string, string);
 
@@ -23,6 +25,7 @@ export component PerformanceView inherits Rectangle {
         content-height: content.preferred-height;
 
         content := VerticalLayout {
+            width: root.width;
             padding: Theme.space-l;
             spacing: Theme.space-l;
 
@@ -45,6 +48,11 @@ export component PerformanceView inherits Rectangle {
             Card {
                 SectionTitle { text: root.verify-title; }
                 LogBlock { lines: root.verify-lines; empty-text: "No log check yet"; }
+            }
+
+            Card {
+                SectionTitle { text: root.tuning-title; }
+                LogBlock { lines: root.tuning-lines; empty-text: "Use the tuning actions above; results appear here."; }
             }
         }
     }

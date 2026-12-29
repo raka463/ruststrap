@@ -8,7 +8,7 @@ use ruststrap::config::Config;
 use ruststrap::flags::Allowlist;
 use std::process::ExitCode;
 
-pub(crate) fn run_headless(launch_args: &[String], dry_run: bool) -> Result<(), String> {
+pub(crate) fn run_headless(launch_args: &[String], dry_run: bool, studio: bool) -> Result<(), String> {
     let config_path = Config::default_path();
     let (cfg, loaded) = Config::load(&config_path)?;
     if loaded {
@@ -21,14 +21,19 @@ pub(crate) fn run_headless(launch_args: &[String], dry_run: bool) -> Result<(), 
     }
 
     let allowlist = Allowlist::load(config_path.parent().filter(|p| !p.as_os_str().is_empty()));
-    let install = roblox::find_latest()?;
+    let kind = if studio || cfg.prefer_studio {
+        roblox::RobloxKind::Studio
+    } else {
+        roblox::RobloxKind::Player
+    };
+    let install = roblox::find_latest_for(kind)?;
     println!("[ruststrap] found Roblox: {}", install.exe_path.display());
     if roblox::has_protocol_uri(launch_args) {
         println!("[ruststrap] forwarding roblox-player: protocol args");
     }
 
     let hw = hardware::HardwareInfo::detect();
-    let report = launch::run_player(launch::PlayerLaunchRequest {
+    let report = launch::run_launch(launch::LaunchRequest {
         cfg: &cfg,
         config_path: &config_path,
         allowlist: &allowlist,
@@ -36,6 +41,11 @@ pub(crate) fn run_headless(launch_args: &[String], dry_run: bool) -> Result<(), 
         hardware: &hw,
         args: launch_args,
         dry_run,
+        target: if kind == roblox::RobloxKind::Studio {
+            launch::LaunchTarget::Studio
+        } else {
+            launch::LaunchTarget::Player
+        },
     })?;
     for line in &report.lines {
         println!("[ruststrap] {line}");
@@ -231,15 +241,16 @@ fn main() -> ExitCode {
     }
 
     let dry_run = raw_args.iter().any(|a| a == "--dry-run");
+    let studio = raw_args.iter().any(|a| a == "--studio");
     if dry_run {
         attach_parent_console();
     }
     let launch_args: Vec<String> = raw_args
         .into_iter()
-        .filter(|a| a != "--dry-run" && a != "--ui")
+        .filter(|a| a != "--dry-run" && a != "--ui" && a != "--studio")
         .collect();
 
-    match run_headless(&launch_args, dry_run) {
+    match run_headless(&launch_args, dry_run, studio) {
         Ok(()) => ExitCode::SUCCESS,
         Err(err) => {
             eprintln!("[ruststrap] error: {err}");

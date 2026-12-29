@@ -1,10 +1,11 @@
 ﻿import { ScrollView } from "std-widgets.slint";
-import { Theme, UiRow, HistoryRow } from "../theme.slint";
+import { Theme, UiRow, HistoryRow, ServerRow } from "../theme.slint";
 import { Card, SectionTitle } from "../components/Card.slint";
 import { AppButton } from "../components/AppButton.slint";
 import { InputField } from "../components/InputField.slint";
 import { SettingsList } from "../components/SettingsList.slint";
 import { HistoryList } from "../components/HistoryList.slint";
+import { ServerList } from "../components/ServerList.slint";
 import { LogBlock } from "../components/LogBlock.slint";
 
 export component NetworkView inherits Rectangle {
@@ -16,9 +17,12 @@ export component NetworkView inherits Rectangle {
     in property <string> history-title: "SESSION HISTORY";
     in property <string> history-empty: "No sessions yet";
     in property <string> watcher-log-title: "WATCHER LOG";
+    in property <[ServerRow]> server-rows;
+    in property <string> honesty-note: "Roblox hides server IPs before joining, so ruststrap cannot force an initial region.";
     callback row-event(string, string, string);
     callback history-event(string, string);
     callback filter-edited(string);
+    callback server-join(string);
 
     background: transparent;
 
@@ -29,14 +33,25 @@ export component NetworkView inherits Rectangle {
         content-height: content.preferred-height;
 
         content := VerticalLayout {
+            width: root.width;
             padding: Theme.space-l;
             spacing: Theme.space-l;
 
             Card {
-                SectionTitle { text: "SERVER REGION POPUP & PRIVACY"; }
+                SectionTitle { text: "SERVER MONITOR & HOPPER"; }
                 SettingsList {
                     rows: root.rows;
                     row-event(kind, id, value) => { root.row-event(kind, id, value); }
+                }
+                Text {
+                    text: "ⓘ " + root.honesty-note;
+                    color: Theme.warn;
+                    font-size: Theme.font-small;
+                    wrap: word-wrap;
+                }
+                ServerList {
+                    rows: root.server-rows;
+                    join-server(id) => { root.server-join(id); }
                 }
             }
 

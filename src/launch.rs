@@ -20,6 +20,25 @@ pub struct PlayerLaunchRequest<'a> {
     pub dry_run: bool,
 }
 
+/// Launch flavor selected by the user.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LaunchTarget {
+    Player,
+    Studio,
+}
+
+/// Inputs needed to prepare and launch Roblox Player or Studio.
+pub struct LaunchRequest<'a> {
+    pub cfg: &'a Config,
+    pub config_path: &'a Path,
+    pub allowlist: &'a Allowlist,
+    pub install: &'a RobloxInstallation,
+    pub hardware: &'a HardwareInfo,
+    pub args: &'a [String],
+    pub dry_run: bool,
+    pub target: LaunchTarget,
+}
+
 /// Shared result used by the GUI log and the headless CLI.
 #[derive(Debug, Default, Clone)]
 pub struct LaunchReport {
@@ -28,18 +47,51 @@ pub struct LaunchReport {
     pub pid: Option<u32>,
 }
 
-/// Applies allowlisted flags, mods, and optimizer settings, then launches Player when not dry-run.
-pub fn run_player(req: PlayerLaunchRequest<'_>) -> Result<LaunchReport, String> {
+/// Launches Player with optimizations or Studio with no Player modifications.
+pub fn run_launch(req: LaunchRequest<'_>) -> Result<LaunchReport, String> {
     let mut report = LaunchReport::default();
     let prefix = if req.dry_run { "[dry-run]" } else { "[launch]" };
-    report.lines.push(format!(
-        "{prefix} target: {}",
-        req.install.exe_path.display()
-    ));
+    let target_name = match req.target {
+        LaunchTarget::Player => "RobloxPlayerBeta.exe",
+        LaunchTarget::Studio => "RobloxStudioBeta.exe",
+    };
+    report.lines.push(format!("{prefix} target: {} ({target_name})", req.install.exe_path.display()));
     if !req.args.is_empty() {
         report.lines.push(format!("[args] {}", req.args.join(" ")));
     }
+    if req.target == LaunchTarget::Studio {
+        report.lines.push("[skip] Player FastFlags, mods, font swap, optimizer, power plan, watcher, and ledger skipped for Studio".into());
+        if req.dry_run {
+            report.lines.push("[dry-run] spawn RobloxStudioBeta.exe".into());
+            return Ok(report);
+        }
+        let child = req.install.launch(req.args).map_err(|e| {
+            report.lines.push(format!("[err] {e}"));
+            e
+        })?;
+        let pid = child.id();
+        report.pid = Some(pid);
+        report.lines.push(format!("[ok] launched Studio pid {pid}"));
+        return Ok(report);
+    }
+    run_player_inner(req, report)
+}
 
+/// Compatibility wrapper for Player callers.
+pub fn run_player(req: PlayerLaunchRequest<'_>) -> Result<LaunchReport, String> {
+    run_launch(LaunchRequest {
+        cfg: req.cfg,
+        config_path: req.config_path,
+        allowlist: req.allowlist,
+        install: req.install,
+        hardware: req.hardware,
+        args: req.args,
+        dry_run: req.dry_run,
+        target: LaunchTarget::Player,
+    })
+}
+
+fn run_player_inner(req: LaunchRequest<'_>, mut report: LaunchReport) -> Result<LaunchReport, String> {
     let flag_report = flags::apply_flags(
         &req.install.version_dir,
         &req.cfg.flags,

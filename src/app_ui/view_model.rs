@@ -1,6 +1,6 @@
 use super::theme;
 use super::{
-    AppWindow, CleanRow, FlagRow, HistoryRow, InfoChip, ProbeRow, UiRow,
+    AppWindow, CleanRow, FlagRow, HistoryRow, InfoChip, ProbeRow, ServerRow, UiRow,
 };
 use ruststrap::cleaner::{self, CleanTarget, StateLedger, XmlVaultStatus};
 use ruststrap::config::{Config, CpuProfile, FlagValue, GpuProfile, Language, PowerPlanMode, ThemeMode};
@@ -117,10 +117,17 @@ pub struct AppState {
     pub allowlist: Allowlist,
     pub install: Option<RobloxInstallation>,
     pub install_err: Option<String>,
+    pub studio_install: Option<RobloxInstallation>,
+    pub studio_install_err: Option<String>,
     pub uri_registered: bool,
     pub fps_cap_enabled: bool,
     pub fps_cap_value: u32,
     pub mod_count: usize,
+    pub server_place_id: String,
+    pub servers: Vec<ruststrap::servers::PublicServer>,
+    pub place_lookup_id: String,
+    pub tuning_lines: Vec<String>,
+    pub reset_wizard_confirm: bool,
     pub onboarding_step: usize,
     pub onboarding_register_uri: bool,
     pub test_flag_key: String,
@@ -176,6 +183,10 @@ impl AppState {
             Ok(inst) => (Some(inst), None),
             Err(err) => (None, Some(err)),
         };
+        let (studio_install, studio_install_err) = match roblox::find_latest_for(roblox::RobloxKind::Studio) {
+            Ok(inst) => (Some(inst), None),
+            Err(err) => (None, Some(err)),
+        };
         let mods_dir = cfg.resolve_mods_dir(&config_path);
         let mod_count = mods::count_mod_files(&mods_dir);
         let uri_registered = roblox::is_protocol_handler_registered();
@@ -204,10 +215,17 @@ impl AppState {
             allowlist,
             install,
             install_err,
+            studio_install,
+            studio_install_err,
             uri_registered,
             fps_cap_enabled,
             fps_cap_value,
             mod_count,
+            server_place_id: String::new(),
+            servers: Vec::new(),
+            place_lookup_id: String::new(),
+            tuning_lines: Vec::new(),
+            reset_wizard_confirm: false,
             onboarding_step: 0,
             onboarding_register_uri: uri_registered,
             test_flag_key: "DFIntCSGLevelOfDetailSwitchingDistance".to_string(),
@@ -450,6 +468,19 @@ fn build_chips(state: &AppState) -> Vec<InfoChip> {
         });
     }
     chips
+}
+
+fn server_rows(state: &AppState) -> Vec<ServerRow> {
+    state
+        .servers
+        .iter()
+        .map(|s| ServerRow {
+            id: s.game_instance_id.clone().into(),
+            players: format!("{}/{}", s.playing, s.max_players).into(),
+            ping: s.ping.map(|v| format!("{v} ms")).unwrap_or_else(|| "—".into()).into(),
+            fps: s.fps.map(|v| format!("{v:.0}")).unwrap_or_else(|| "—".into()).into(),
+        })
+        .collect()
 }
 
 fn recent_rows(state: &AppState) -> Vec<HistoryRow> {
@@ -869,6 +900,24 @@ fn perf_rows(state: &AppState) -> Vec<UiRow> {
     rollback.enabled = history_len > 0;
     rows.push(rollback);
     rows.push(action("flags_export", "Export flags JSON", "Copy JSON"));
+    let mut apply_priority = action(
+        "tuning_priority_apply",
+        "Apply priority to running Roblox",
+        "Apply again",
+    );
+    apply_priority.enabled = state.roblox_running;
+    rows.push(apply_priority);
+    rows.push(action(
+        "tuning_game_mode",
+        format!("Game Mode status: {}", match optimizer::game_mode_status() {
+            optimizer::GameModeStatus::Enabled => "Enabled",
+            optimizer::GameModeStatus::Disabled => "Disabled",
+            optimizer::GameModeStatus::Unknown => "Unknown",
+        }),
+        "Open Settings",
+    ));
+    rows.push(action("tuning_dns_benchmark", "Run DNS benchmark", "Benchmark"));
+    rows.push(action("tuning_background", "Read-only background impact", "Scan read-only"));
     rows
 }
 
@@ -896,6 +945,34 @@ fn network_rows(state: &AppState) -> Vec<UiRow> {
         i18n::t(lang, Key::OnlineRegionLookup),
         state.cfg.watcher.ipinfo_fallback,
     ));
+    // Server monitor, public picker, and honest hop.
+    let ws = state.watcher_status.as_ref();
+    let current_region = ws.map(|s| s.region.trim().to_string()).unwrap_or_default();
+    let preferred = state.cfg.watcher.preferred_region.clone();
+    let region_info = if current_region.is_empty() {
+        "waiting for next join through ruststrap".to_string()
+    } else if ruststrap::servers::region_matches_preferred(&current_region, &preferred) {
+        format!("{current_region} · matches preferred region")
+    } else {
+        format!("{current_region} · not preferred ({preferred}) — hop available")
+    };
+    rows.push(info("server_monitor", "Server region monitor", region_info));
+    rows.push(text("server_place_id", "Server picker Place ID", state.server_place_id.clone(), ""));
+    let mut refresh_servers = action("server_refresh", "Refresh public servers", "Refresh servers");
+    refresh_servers.enabled = state
+        .server_place_id
+        .trim()
+        .parse::<u64>()
+        .map(|v| v > 0)
+        .unwrap_or(false)
+        && !state.action_busy;
+    rows.push(refresh_servers);
+    let mismatch = !current_region.is_empty()
+        && !ruststrap::servers::region_matches_preferred(&current_region, &preferred);
+    let mut hop = action("server_hop", "Hop if wrong region", "Hop if wrong region");
+    hop.enabled = mismatch && !state.servers.is_empty();
+    rows.push(hop);
+
     rows.push(action("test_toast", i18n::t(lang, Key::NetTestPopup), i18n::t(lang, Key::NetTestPopup)));
     let watcher_text = match state.watcher_status.as_ref() {
         Some(s) => format!("{} · {}", watcher_label(lang, Some(s)), s.detail),
@@ -917,6 +994,36 @@ fn network_rows(state: &AppState) -> Vec<UiRow> {
             i18n::t(lang, Key::NetCheckLocal)
         ),
     ));
+    let stats = history::summarize_sessions(&state.displayed_history);
+    let regions = stats
+        .by_region
+        .iter()
+        .map(|(r, s)| format!("{r} {}s", s))
+        .collect::<Vec<_>>()
+        .join(", ");
+    rows.push(info(
+        "history_stats",
+        "History totals",
+        format!(
+            "{} session(s) · {}s played{}",
+            stats.total_sessions,
+            stats.total_play_secs,
+            if regions.is_empty() { String::new() } else { format!(" · {regions}") }
+        ),
+    ));
+    rows.push(action("history_export_csv", "Export sessions CSV", "Export CSV"));
+    rows.push(action("history_export_json", "Export sessions JSON", "Export JSON"));
+    rows.push(action("history_import_logs", "Import local player logs", "Import logs"));
+    rows.push(text("place_lookup_id", "Place ID for lookup", state.place_lookup_id.clone(), ""));
+    let mut lookup = action("place_lookup", "Look up place info", "Lookup");
+    lookup.enabled = state
+        .place_lookup_id
+        .trim()
+        .parse::<u64>()
+        .map(|v| v > 0)
+        .unwrap_or(false)
+        && !state.action_busy;
+    rows.push(lookup);
     rows
 }
 
@@ -1100,6 +1207,12 @@ fn storage_rows(state: &AppState) -> Vec<UiRow> {
         i18n::t(lang, Key::ResetToDefaultRoblox),
         i18n::t(lang, Key::ResetToDefaultRoblox),
     ));
+    let wizard_label = if state.reset_wizard_confirm {
+        "Confirm full reset (click again)"
+    } else {
+        "Reset wizard (revert integrations)"
+    };
+    rows.push(action("reset_wizard", wizard_label, wizard_label));
     rows.push(action("kill_roblox", i18n::t(lang, Key::KillRoblox), i18n::t(lang, Key::KillRoblox)));
     rows.push(action("reset_onboarding", i18n::t(lang, Key::ResetIntro), i18n::t(lang, Key::ResetIntro)));
 
@@ -1179,6 +1292,11 @@ fn settings_rows(state: &AppState) -> Vec<UiRow> {
     ));
     rows.push(toggle("crisp_borders", i18n::t(lang, Key::UiCrispBorders), state.cfg.crisp_borders));
     rows.push(toggle("reduce_animations", "Reduce animations", state.cfg.reduce_animations));
+    rows.push(toggle(
+        "studio_target",
+        "Launch Roblox Studio",
+        state.cfg.prefer_studio,
+    ));
     rows.push(toggle("close_to_tray", i18n::t(lang, Key::CloseToTray), state.cfg.close_to_tray));
     rows.push(toggle(
         "launch_minimized",
@@ -1200,6 +1318,13 @@ fn settings_rows(state: &AppState) -> Vec<UiRow> {
     ));
     rows.push(action("shortcuts", "Shortcuts", "Create shortcut"));
     rows.push(action("shortcuts_remove", "Remove generated shortcuts", "Remove generated"));
+    let mut rpc = toggle("discord_rpc", "Discord Rich Presence (opt-in)", state.cfg.discord_rpc.enabled);
+    rpc.enabled = option_env!("RUSTSTRAP_DISCORD_CLIENT_ID").is_some();
+    if !rpc.enabled {
+        rpc.badge = "Unavailable in this build (no Discord client ID)".into();
+    }
+    rows.push(rpc);
+    rows.push(action("release_check", "Check for updates (manual)", "Check releases"));
     rows
 }
 
@@ -1297,6 +1422,11 @@ pub fn refresh_ui(ui: &AppWindow, state: &mut AppState) {
     ui.set_cleaner_max_bytes(max_bytes);
     ui.set_probe_rows(ModelRc::new(VecModel::from(probe_rows(state))));
     ui.set_flag_rows(ModelRc::new(VecModel::from(flags_rows(state))));
+    ui.set_server_rows(ModelRc::new(VecModel::from(server_rows(state))));
+    ui.set_honesty_note(ruststrap::servers::HOP_HONESTY_NOTE.into());
+    ui.set_tuning_lines(ModelRc::new(VecModel::from(
+        state.tuning_lines.iter().cloned().map(Into::into).collect::<Vec<SharedString>>(),
+    )));
     ui.set_launch_log(ModelRc::new(VecModel::from(
         state.launch_log.iter().cloned().map(Into::into).collect::<Vec<SharedString>>(),
     )));
@@ -1331,6 +1461,7 @@ pub fn clipboard_text(text: &str) {
     }
 }
 
+#[allow(dead_code)]
 pub fn diagnostics_text(state: &AppState) -> String {
     let cfg = &state.cfg;
     let mut s = String::new();

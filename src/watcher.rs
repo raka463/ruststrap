@@ -22,6 +22,51 @@ pub struct ServerJoinEvent {
     pub ip: String,
 }
 
+/// Parsed opt-in BloxstrapRPC presence update from a Roblox log line.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct RpcUpdate {
+    pub details: Option<String>,
+    pub state: Option<String>,
+    pub start_unix: Option<u64>,
+    pub end_unix: Option<u64>,
+}
+
+/// Parses `[BloxstrapRPC] {"command":"SetRichPresence","data":{...}}`; ignores images/unknown data.
+pub fn parse_bloxstrap_rpc(line: &str) -> Option<RpcUpdate> {
+    if line.len() > 4096 {
+        return None;
+    }
+    let idx = line.find("[BloxstrapRPC]")?;
+    let json = line[idx + "[BloxstrapRPC]".len()..].trim();
+    let value: serde_json::Value = serde_json::from_str(json).ok()?;
+    if value.get("command").and_then(|v| v.as_str()) != Some("SetRichPresence") {
+        return None;
+    }
+    let data = value.get("data")?;
+    let text = |key: &str| {
+        data.get(key)
+            .and_then(|v| v.as_str())
+            .filter(|s| s.chars().count() <= 128)
+            .map(str::to_string)
+    };
+    let timestamp = |a: &str, b: &str| {
+        data.get(a)
+            .or_else(|| data.get(b))
+            .and_then(|v| v.as_u64())
+    };
+    let update = RpcUpdate {
+        details: text("details"),
+        state: text("state"),
+        start_unix: timestamp("timeStart", "timestampStart"),
+        end_unix: timestamp("timeEnd", "timestampEnd"),
+    };
+    if update.details.is_none() && update.state.is_none() && update.start_unix.is_none() && update.end_unix.is_none() {
+        None
+    } else {
+        Some(update)
+    }
+}
+
 /// Stateful log tailer and join-event correlator for `*_Player_*.log`.
 #[derive(Debug)]
 pub struct WatcherState {
@@ -36,6 +81,7 @@ pub struct WatcherState {
     pub pending_dc_id: Option<u64>,
     pub pending_ip: Option<String>,
     pub last_notified_job_id: Option<String>,
+    pub rpc_updates: Vec<RpcUpdate>,
 }
 
 impl WatcherState {
@@ -50,6 +96,7 @@ impl WatcherState {
             pending_dc_id: None,
             pending_ip: None,
             last_notified_job_id: None,
+            rpc_updates: Vec::new(),
         }
     }
 
@@ -114,6 +161,9 @@ impl WatcherState {
     /// Feeds a single log line, returning a [`ServerJoinEvent`] only when both a live `JobId`
     /// and a server IP have been correlated (tolerating minor line-order swaps).
     pub fn feed_line(&mut self, line: &str) -> Option<ServerJoinEvent> {
+        if let Some(update) = parse_bloxstrap_rpc(line) {
+            self.rpc_updates.push(update);
+        }
         if is_disconnect_line(line) {
             self.reset_pending();
             self.last_notified_job_id = None;
@@ -285,6 +335,14 @@ pub struct WatcherStatus {
     pub log_name: String,
     pub backend: String,
     pub updated_unix: u64,
+    #[serde(default)]
+    pub region: String,
+    #[serde(default)]
+    pub place_id: Option<u64>,
+    #[serde(default)]
+    pub job_id: String,
+    #[serde(default)]
+    pub joined_unix: u64,
 }
 
 /// `watcher_status.json` beside `config.toml`.
@@ -310,9 +368,24 @@ pub fn write_status(
         log_name: log_name.to_string(),
         backend: backend.to_string(),
         updated_unix: unix_now(),
+        region: String::new(),
+        place_id: None,
+        job_id: String::new(),
+        joined_unix: 0,
     };
     let path = status_path(config_path);
     let _ = crate::persist::atomic_write_json(&path, &status);
+}
+
+/// Updates the current status snapshot with the newly joined server's region/job metadata.
+pub fn write_region_status(config_path: &Path, region: &str, place_id: Option<u64>, job_id: &str) {
+    let mut status = read_status(config_path).unwrap_or_default();
+    status.region = region.to_string();
+    status.place_id = place_id;
+    status.job_id = job_id.to_string();
+    status.joined_unix = unix_now();
+    status.updated_unix = status.joined_unix;
+    let _ = crate::persist::atomic_write_json(&status_path(config_path), &status);
 }
 
 /// Reads the last watcher status snapshot, if any.
@@ -407,6 +480,96 @@ pub fn show_test_toast(lang: Language, cfg: &WatcherConfig) -> Result<&'static s
 }
 
 /// Runs the headless watcher loop until `pid` exits, then reverts power plan if requested.
+struct DiscordIpc {
+    file: fs::File,
+}
+
+impl DiscordIpc {
+    fn connect(client_id: &str) -> Option<Self> {
+        for i in 0..10 {
+            let path = format!(r"\\.\pipe\discord-ipc-{i}");
+            if let Ok(file) = fs::OpenOptions::new().read(true).write(true).open(&path) {
+                let mut ipc = Self { file };
+                let hello = serde_json::json!({ "v": 1, "client_id": client_id }).to_string();
+                if ipc.write_frame(0, &hello).is_ok() {
+                    return Some(ipc);
+                }
+            }
+        }
+        None
+    }
+
+    fn write_frame(&mut self, opcode: u32, json: &str) -> std::io::Result<()> {
+        use std::io::Write;
+        let bytes = json.as_bytes();
+        if bytes.len() > 4096 {
+            return Err(std::io::Error::new(std::io::ErrorKind::InvalidInput, "frame too large"));
+        }
+        self.file.write_all(&opcode.to_le_bytes())?;
+        self.file.write_all(&(bytes.len() as u32).to_le_bytes())?;
+        self.file.write_all(bytes)?;
+        self.file.flush()
+    }
+
+    fn set_activity(
+        &mut self,
+        pid: u32,
+        details: Option<&str>,
+        state: Option<&str>,
+        start_unix: Option<u64>,
+        end_unix: Option<u64>,
+    ) -> std::io::Result<()> {
+        let mut activity = serde_json::Map::new();
+        if let Some(d) = details.filter(|s| !s.is_empty()) {
+            activity.insert("details".into(), serde_json::Value::String(d.chars().take(128).collect()));
+        }
+        if let Some(s) = state.filter(|s| !s.is_empty()) {
+            activity.insert("state".into(), serde_json::Value::String(s.chars().take(128).collect()));
+        }
+        let mut timestamps = serde_json::Map::new();
+        if let Some(s) = start_unix.filter(|v| *v > 0) {
+            timestamps.insert("start".into(), serde_json::Value::from(s));
+        }
+        if let Some(e) = end_unix.filter(|v| *v > 0) {
+            timestamps.insert("end".into(), serde_json::Value::from(e));
+        }
+        if !timestamps.is_empty() {
+            activity.insert("timestamps".into(), serde_json::Value::Object(timestamps));
+        }
+        if activity.is_empty() {
+            return Ok(());
+        }
+        let payload = serde_json::json!({
+            "cmd": "SET_ACTIVITY",
+            "args": { "pid": pid, "activity": activity },
+            "nonce": "ruststrap"
+        })
+        .to_string();
+        self.write_frame(1, &payload)
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn update_discord(
+    discord: &mut Option<DiscordIpc>,
+    pid: u32,
+    client_id: Option<&str>,
+    details: Option<&str>,
+    state: Option<&str>,
+    start_unix: Option<u64>,
+    end_unix: Option<u64>,
+) {
+    let Some(client_id) = client_id else { return };
+    if discord.is_none() {
+        *discord = DiscordIpc::connect(client_id);
+    }
+    if let Some(client) = discord.as_mut()
+        && client.set_activity(pid, details, state, start_unix, end_unix).is_err()
+    {
+        *discord = None;
+    }
+}
+
 pub fn run_watcher(pid: u32, revert_power_guid: Option<&str>) -> Result<(), String> {
     let config_path = Config::default_path();
     let (cfg, _) = Config::load(&config_path).unwrap_or_else(|_| (Config::default(), false));
@@ -427,7 +590,10 @@ pub fn run_watcher(pid: u32, revert_power_guid: Option<&str>) -> Result<(), Stri
         ),
     );
 
-    if !cfg.watcher.server_region_toast {
+    let rpc_client_id = option_env!("RUSTSTRAP_DISCORD_CLIENT_ID");
+    let mut discord: Option<DiscordIpc> = None;
+
+    if !cfg.watcher.server_region_toast && !cfg.discord_rpc.enabled {
         write_status(&config_path, "idle", "server popup is off", "", "");
     } else if logs_dir.is_none() {
         append_watcher_log(&config_path, "ERROR Roblox logs folder not found");
@@ -440,7 +606,7 @@ pub fn run_watcher(pid: u32, revert_power_guid: Option<&str>) -> Result<(), Stri
     let mut current_log_name = String::new();
 
     while is_process_running(pid) {
-        if cfg.watcher.server_region_toast
+        if (cfg.watcher.server_region_toast || cfg.discord_rpc.enabled)
             && let Some(dir) = logs_dir.as_deref()
         {
             let events = state.poll_dir(dir);
@@ -467,11 +633,12 @@ pub fn run_watcher(pid: u32, revert_power_guid: Option<&str>) -> Result<(), Stri
             }
             for ev in events {
                 let region = resolve_ip_region(&ev.ip, &cfg.watcher, &mut ip_cache);
+                let joined_unix = unix_now();
                 crate::history::SessionHistory::record_event(
                     &config_path,
                     &ev,
                     &region,
-                    unix_now(),
+                    joined_unix,
                 );
                 append_watcher_log(
                     &config_path,
@@ -484,30 +651,66 @@ pub fn run_watcher(pid: u32, revert_power_guid: Option<&str>) -> Result<(), Stri
                 );
                 let title = format_toast_title(cfg.language, &region, &cfg.watcher.preferred_region);
                 let body = format_toast_body(cfg.language, ev.place_id, ev.datacenter_id, &ev.ip);
-                match show_toast(&title, &body, cfg.watcher.silent_toast) {
-                    Ok(backend) => {
-                        append_watcher_log(
-                            &config_path,
-                            &format!("toast dispatched via {backend}: {title} | {body}"),
-                        );
-                        write_status(
-                            &config_path,
-                            "matched",
-                            &format!("{region} · {}", ev.ip),
-                            &current_log_name,
-                            backend,
-                        );
+                if cfg.watcher.server_region_toast {
+                    match show_toast(&title, &body, cfg.watcher.silent_toast) {
+                        Ok(backend) => {
+                            append_watcher_log(
+                                &config_path,
+                                &format!("toast dispatched via {backend}: {title} | {body}"),
+                            );
+                            write_status(
+                                &config_path,
+                                "matched",
+                                &format!("{region} · {}", ev.ip),
+                                &current_log_name,
+                                backend,
+                            );
+                        }
+                        Err(e) => {
+                            append_watcher_log(&config_path, &format!("toast dispatch FAILED: {e}"));
+                            write_status(
+                                &config_path,
+                                "error",
+                                &e,
+                                &current_log_name,
+                                "",
+                            );
+                        }
                     }
-                    Err(e) => {
-                        append_watcher_log(&config_path, &format!("toast dispatch FAILED: {e}"));
-                        write_status(
-                            &config_path,
-                            "error",
-                            &e,
-                            &current_log_name,
-                            "",
-                        );
-                    }
+                } else {
+                    write_status(
+                        &config_path,
+                        "matched",
+                        &format!("{region} · {}", ev.ip),
+                        &current_log_name,
+                        "discord",
+                    );
+                }
+                write_region_status(&config_path, &region, ev.place_id, &ev.job_id);
+                if cfg.discord_rpc.enabled {
+                    update_discord(
+                        &mut discord,
+                        pid,
+                        rpc_client_id,
+                        Some("Playing Roblox"),
+                        Some(&region),
+                        Some(joined_unix),
+                        None,
+                    );
+                }
+            }
+            if cfg.discord_rpc.enabled {
+                let updates: Vec<RpcUpdate> = state.rpc_updates.drain(..).collect();
+                for upd in updates {
+                    update_discord(
+                        &mut discord,
+                        pid,
+                        rpc_client_id,
+                        upd.details.as_deref(),
+                        upd.state.as_deref(),
+                        upd.start_unix,
+                        upd.end_unix,
+                    );
                 }
             }
         }
@@ -515,6 +718,7 @@ pub fn run_watcher(pid: u32, revert_power_guid: Option<&str>) -> Result<(), Stri
         thread::sleep(Duration::from_millis(450));
     }
 
+    discord.take();
     crate::history::SessionHistory::finalize_last_duration(&config_path, unix_now());
     append_watcher_log(&config_path, &format!("game process {pid} exited; watcher stopping"));
     write_status(&config_path, "idle", "game exited", "", "");
@@ -1084,5 +1288,35 @@ mod tests {
     fn toast_targets_use_ruststrap_when_aum_id_registration_succeeds() {
         assert_eq!(toast_target_names(true), vec![RUSTSTRAP_AUM_ID, "powershell"]);
         assert_eq!(toast_target_names(false), vec!["powershell"]);
+    }
+
+    #[test]
+    fn rpc_parser_accepts_documented_set_rich_presence_fixture() {
+        let line = r#"[FLog::Output] [BloxstrapRPC] {"command":"SetRichPresence","data":{"details":"Playing","state":"Lobby","timeStart":1700000000}}"#;
+        let upd = parse_bloxstrap_rpc(line).unwrap();
+        assert_eq!(upd.details.as_deref(), Some("Playing"));
+        assert_eq!(upd.state.as_deref(), Some("Lobby"));
+        assert_eq!(upd.start_unix, Some(1_700_000_000));
+    }
+
+    #[test]
+    fn rpc_parser_ignores_bad_json_unknown_command_oversize_and_long_strings() {
+        assert!(parse_bloxstrap_rpc("[BloxstrapRPC] {bad").is_none());
+        assert!(parse_bloxstrap_rpc(r#"[BloxstrapRPC] {"command":"SetLaunchData","data":{}}"#).is_none());
+        let long = format!("[BloxstrapRPC] {{\"command\":\"SetRichPresence\",\"data\":{{\"details\":\"{}\"}}}}", "x".repeat(129));
+        assert!(parse_bloxstrap_rpc(&long).is_none());
+        let big = format!("[BloxstrapRPC] {}", "x".repeat(5000));
+        assert!(parse_bloxstrap_rpc(&big).is_none());
+    }
+
+    #[test]
+    fn needs_watcher_ignores_disabled_rpc_and_respects_enabled() {
+        let mut cfg = crate::config::Config::default();
+        assert!(!cfg.needs_watcher(false));
+        cfg.discord_rpc.enabled = true;
+        assert!(cfg.needs_watcher(false));
+        cfg.discord_rpc.enabled = false;
+        cfg.watcher.server_region_toast = true;
+        assert!(cfg.needs_watcher(false));
     }
 }

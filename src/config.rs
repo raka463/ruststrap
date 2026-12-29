@@ -337,6 +337,9 @@ pub struct Config {
     /// Start hidden in the tray when launched as `ruststrap.exe --ui`.
     pub launch_minimized_to_tray: bool,
     pub active_preset: ConfigPreset,
+    /// Prefer launching Roblox Studio; Studio never receives Player flags/mods/optimizer settings.
+    #[serde(default)]
+    pub prefer_studio: bool,
     /// Last applied named profile (built-in or custom); legacy configs leave this unset.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub active_profile: Option<String>,
@@ -348,6 +351,8 @@ pub struct Config {
     pub font_swap: FontSwapConfig,
     pub optimizer: OptimizerConfig,
     pub watcher: WatcherConfig,
+    #[serde(default)]
+    pub discord_rpc: DiscordRpcConfig,
     pub cleaner: CleanerConfig,
     /// Allowlisted Roblox FastFlags written to `ClientAppSettings.json`.
     pub flags: BTreeMap<String, FlagValue>,
@@ -367,12 +372,14 @@ impl Default for Config {
             close_to_tray: true,
             launch_minimized_to_tray: false,
             active_preset: ConfigPreset::Default,
+            prefer_studio: false,
             active_profile: None,
             window_bounds: None,
             mods: ModsConfig::default(),
             font_swap: FontSwapConfig::default(),
             optimizer: OptimizerConfig::default(),
             watcher: WatcherConfig::default(),
+            discord_rpc: DiscordRpcConfig::default(),
             cleaner: CleanerConfig::default(),
             flags: default_flags(),
         }
@@ -517,6 +524,13 @@ impl Default for WatcherConfig {
     }
 }
 
+/// Opt-in Discord Rich Presence from BloxstrapRPC log messages (off by default).
+#[derive(Debug, Clone, Default, Deserialize, Serialize)]
+#[serde(default)]
+pub struct DiscordRpcConfig {
+    pub enabled: bool,
+}
+
 /// Cleaner preferences.
 #[derive(Debug, Clone, Deserialize, Serialize)]
 #[serde(default)]
@@ -647,7 +661,7 @@ impl Config {
 
     /// Returns `true` if the headless `--watch` subprocess should be spawned on launch.
     pub fn needs_watcher(&self, power_plan_switched: bool) -> bool {
-        self.watcher.server_region_toast || power_plan_switched
+        self.watcher.server_region_toast || power_plan_switched || self.discord_rpc.enabled
     }
 
     /// Native Windows toasts over exclusive fullscreen are unreliable; when the server
