@@ -1,20 +1,12 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
-mod cleaner;
-mod config;
-mod flags;
-mod hardware;
-mod history;
-mod i18n;
-mod mods;
-mod network;
-mod optimizer;
-mod roblox;
 mod ui;
-mod watcher;
 
-use config::{Config, CpuProfile};
-use flags::Allowlist;
+// Transitional re-exports for the legacy egui module until the Phase 2 Slint cutover.
+pub use ruststrap::{cleaner, config, flags, hardware, history, i18n, launch, mods, network, optimizer, roblox, watcher};
+
+use ruststrap::config::Config;
+use ruststrap::flags::Allowlist;
 use std::process::ExitCode;
 
 pub(crate) fn run_headless(launch_args: &[String], dry_run: bool) -> Result<(), String> {
@@ -32,105 +24,26 @@ pub(crate) fn run_headless(launch_args: &[String], dry_run: bool) -> Result<(), 
     let allowlist = Allowlist::load(config_path.parent().filter(|p| !p.as_os_str().is_empty()));
     let install = roblox::find_latest()?;
     println!("[ruststrap] found Roblox: {}", install.exe_path.display());
-
-    let flag_report = flags::apply_flags(&install.version_dir, &cfg.flags, &allowlist, dry_run)?;
-    if !flag_report.rejected.is_empty() {
-        eprintln!(
-            "[ruststrap] skipped non-allowlisted flags: {}",
-            flag_report.rejected.join(", ")
-        );
-    }
-    if let Some(path) = flag_report.path {
-        let prefix = if dry_run { "[dry-run] would write" } else { "wrote" };
-        println!(
-            "[ruststrap] {prefix} {} allowlisted flag(s) to {}",
-            flag_report.written,
-            path.display()
-        );
-    }
-
-    if cfg.mods.enabled {
-        let mods_dir = cfg.resolve_mods_dir(&config_path);
-        let mod_report = mods::mirror_mods(&mods_dir, &install.version_dir, dry_run)?;
-        if mod_report.copied > 0 || mod_report.skipped > 0 {
-            let tag = if dry_run { "mods (dry-run)" } else { "mods mirrored" };
-            println!(
-                "[ruststrap] {tag}: {} copy, {} up-to-date",
-                mod_report.copied, mod_report.skipped
-            );
-        }
-    }
-
-    let pre = optimizer::apply_prelaunch_optimizations(
-        &install.exe_path,
-        &cfg.optimizer,
-        cfg.watcher.server_region_toast,
-        dry_run,
-    );
-    for action in pre.actions {
-        println!("[ruststrap] {action}");
-    }
-    for warning in pre.warnings {
-        eprintln!("[ruststrap] warning: {warning}");
-    }
-
-    let hw = hardware::HardwareInfo::detect();
-    let eff_cpu = hw.effective_cpu(cfg.optimizer.cpu_profile);
-    let (prev_power_guid, power_note) =
-        optimizer::maybe_switch_power_plan(eff_cpu, cfg.optimizer.power_plan, dry_run);
-    if let Some(note) = power_note {
-        println!("[ruststrap] {note}");
-    }
-
     if roblox::has_protocol_uri(launch_args) {
         println!("[ruststrap] forwarding roblox-player: protocol args");
     }
 
-    if dry_run {
-        println!(
-            "[ruststrap] [dry-run] would launch {} (priority: {})",
-            install.exe_path.display(),
-            cfg.optimizer.process_priority.as_label()
-        );
-        return Ok(());
+    let hw = hardware::HardwareInfo::detect();
+    let report = launch::run_player(launch::PlayerLaunchRequest {
+        cfg: &cfg,
+        config_path: &config_path,
+        allowlist: &allowlist,
+        install: &install,
+        hardware: &hw,
+        args: launch_args,
+        dry_run,
+    })?;
+    for line in &report.lines {
+        println!("[ruststrap] {line}");
     }
-
-    let child = install.launch(launch_args)?;
-    let pid = child.id();
-    println!("[ruststrap] launched RobloxPlayerBeta.exe (pid {pid})");
-
-    if let Err(e) = optimizer::set_process_priority(pid, cfg.optimizer.process_priority) {
-        eprintln!("[ruststrap] warning: could not set process priority: {e}");
-    } else {
-        println!(
-            "[ruststrap] set process priority to {}",
-            cfg.optimizer.process_priority.as_label()
-        );
+    for warning in &report.warnings {
+        eprintln!("[ruststrap] warning: {warning}");
     }
-
-    if eff_cpu == CpuProfile::IntelHybrid
-        && cfg.optimizer.intel_pcore_affinity
-        && let Some(mask) = hw.pcore_affinity_mask
-    {
-        if let Err(e) = optimizer::set_process_affinity_mask(pid, mask) {
-            eprintln!("[ruststrap] warning: could not set P-core affinity: {e}");
-        } else {
-            println!("[ruststrap] set Intel P-core affinity mask (0x{mask:x})");
-        }
-    }
-
-    cleaner::StateLedger::record(
-        &config_path,
-        "launch",
-        format!("pid={pid}, cpu={}", eff_cpu.as_label()),
-    );
-
-    if cfg.needs_watcher(prev_power_guid.is_some())
-        && let Err(e) = watcher::spawn_watcher_subprocess(pid, prev_power_guid.as_deref())
-    {
-        eprintln!("[ruststrap] warning: could not spawn watcher: {e}");
-    }
-
     Ok(())
 }
 

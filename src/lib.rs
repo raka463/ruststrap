@@ -1,0 +1,13 @@
+pub mod cleaner;
+pub mod config;
+pub mod flags;
+pub mod hardware;
+pub mod history;
+pub mod i18n;
+pub mod launch;
+pub mod mods;
+pub mod network;
+pub mod optimizer;
+pub mod persist;
+pub mod roblox;
+pub mod watcher;

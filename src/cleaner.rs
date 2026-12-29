@@ -150,13 +150,7 @@ pub fn patch_master_volume_xml(xml: &str, volume: f32) -> Result<(String, bool),
 }
 
 fn atomic_write(path: &Path, body: &str) -> Result<(), String> {
-    let tmp = path.with_extension("tmp");
-    fs::write(&tmp, body).map_err(|e| format!("failed to write '{}': {e}", tmp.display()))?;
-    if let Err(e) = fs::rename(&tmp, path) {
-        let _ = fs::remove_file(&tmp);
-        return Err(format!("failed to replace '{}': {e}", path.display()));
-    }
-    Ok(())
+    crate::persist::atomic_write(path, body.as_bytes())
 }
 
 /// Preview entry for one cache/disk cleanup target.

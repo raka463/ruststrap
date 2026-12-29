@@ -603,14 +603,7 @@ impl Config {
         sanitized.enforce_borderless_guard();
         let body = toml::to_string_pretty(&sanitized)
             .map_err(|e| format!("failed to serialize config.toml: {e}"))?;
-        let tmp = path.with_extension("toml.tmp");
-        fs::write(&tmp, body)
-            .map_err(|e| format!("failed to write temp config '{}': {e}", tmp.display()))?;
-        if let Err(e) = fs::rename(&tmp, path) {
-            let _ = fs::remove_file(&tmp);
-            return Err(format!("failed to replace '{}': {e}", path.display()));
-        }
-        Ok(())
+        crate::persist::atomic_write(path, body.as_bytes())
     }
 
     /// Resolves `mods.dir` relative to the config file's parent directory when relative.

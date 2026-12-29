@@ -296,14 +296,7 @@ pub fn apply_flags(
 
     let json = serde_json::to_string_pretty(&allowed)
         .map_err(|e| format!("failed to serialize ClientAppSettings.json: {e}"))?;
-
-    let tmp = settings_dir.join("ClientAppSettings.json.tmp");
-    fs::write(&tmp, format!("{json}\n"))
-        .map_err(|e| format!("failed to write temp file '{}': {e}", tmp.display()))?;
-    if let Err(e) = fs::rename(&tmp, &target) {
-        let _ = fs::remove_file(&tmp);
-        return Err(format!("failed to replace '{}': {e}", target.display()));
-    }
+    crate::persist::atomic_write(&target, format!("{json}\n").as_bytes())?;
 
     Ok(FlagApplyReport {
         path: Some(target),

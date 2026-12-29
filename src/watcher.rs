@@ -311,19 +311,8 @@ pub fn write_status(
         backend: backend.to_string(),
         updated_unix: unix_now(),
     };
-    let Ok(json) = serde_json::to_string_pretty(&status) else {
-        return;
-    };
     let path = status_path(config_path);
-    if let Some(parent) = path.parent()
-        && !parent.as_os_str().is_empty()
-    {
-        let _ = fs::create_dir_all(parent);
-    }
-    let tmp = path.with_extension("json.tmp");
-    if fs::write(&tmp, format!("{json}\n")).is_ok() && fs::rename(&tmp, &path).is_err() {
-        let _ = fs::remove_file(&tmp);
-    }
+    let _ = crate::persist::atomic_write_json(&path, &status);
 }
 
 /// Reads the last watcher status snapshot, if any.

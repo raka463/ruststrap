@@ -8,6 +8,7 @@ use crate::flags::{self, Allowlist, FlagCheckResult, LogVerifyReport};
 use crate::hardware::{self, HardwareInfo};
 use crate::history::{self, SessionEntry, SessionHistory};
 use crate::i18n::{self, Key};
+use crate::launch;
 use crate::mods;
 use crate::network::{self, DnsPreset, HostProbeResult, NetworkDiagnostics};
 use crate::optimizer;
@@ -816,121 +817,28 @@ impl RuststrapApp {
             self.set_status("no RobloxPlayerBeta.exe found", StatusLevel::Err);
             return;
         };
-
-        let mut lines = Vec::new();
-        lines.push(format!(
-            "{} target: {}",
-            if dry_run { "[dry-run]" } else { "[launch]" },
-            install.exe_path.display()
-        ));
-        if !args.is_empty() {
-            lines.push(format!("[args] {}", args.join(" ")));
-        }
-
-        match flags::apply_flags(&install.version_dir, &self.cfg.flags, &self.allowlist, dry_run) {
-            Ok(rep) => {
-                if let Some(p) = rep.path {
-                    lines.push(format!(
-                        "{} flags: {} written -> {}",
-                        if dry_run { "[dry-run]" } else { "[ok]" },
-                        rep.written,
-                        p.file_name().unwrap_or_default().to_string_lossy()
-                    ));
-                } else {
-                    lines.push("[skip] flags: none active".into());
-                }
-                for r in rep.rejected {
-                    lines.push(format!("[blocked] {r}"));
-                }
-            }
-            Err(e) => {
-                lines.push(format!("[err] flags: {e}"));
-                self.launch_log = lines;
-                self.set_status(e, StatusLevel::Err);
-                return;
-            }
-        }
-
-        if self.cfg.mods.enabled {
-            let mods_dir = self.cfg.resolve_mods_dir(&self.config_path);
-            match mods::mirror_mods(&mods_dir, &install.version_dir, dry_run) {
-                Ok(rep) => lines.push(format!(
-                    "{} mods: {} copy, {} current",
-                    if dry_run { "[dry-run]" } else { "[ok]" },
-                    rep.copied,
-                    rep.skipped
-                )),
-                Err(e) => lines.push(format!("[warn] mods: {e}")),
-            }
-        }
-
-        let borderless_required = self.cfg.watcher.server_region_toast;
-        let pre = optimizer::apply_prelaunch_optimizations(
-            &install.exe_path,
-            &self.cfg.optimizer,
-            borderless_required,
+        let report = launch::run_player(launch::PlayerLaunchRequest {
+            cfg: &self.cfg,
+            config_path: &self.config_path,
+            allowlist: &self.allowlist,
+            install: &install,
+            hardware: &self.hw,
+            args,
             dry_run,
-        );
-        lines.extend(pre.actions);
-        for w in pre.warnings {
-            lines.push(format!("[warn] {w}"));
-        }
+        });
 
-        let eff_cpu = self.hw.effective_cpu(self.cfg.optimizer.cpu_profile);
-        let (prev_power_guid, power_note) =
-            optimizer::maybe_switch_power_plan(eff_cpu, self.cfg.optimizer.power_plan, dry_run);
-        if let Some(note) = power_note {
-            lines.push(format!("[ok] {note}"));
-        }
-
-        if dry_run {
-            lines.push(format!(
-                "[dry-run] spawn RobloxPlayerBeta.exe (priority: {})",
-                self.cfg.optimizer.process_priority.as_label()
-            ));
-            self.launch_log = lines;
-            self.set_status("dry run complete", StatusLevel::Ok);
-            return;
-        }
-
-        match install.launch(args) {
-            Ok(child) => {
-                let pid = child.id();
-                lines.push(format!("[ok] launched pid {pid}"));
-                match optimizer::set_process_priority(pid, self.cfg.optimizer.process_priority) {
-                    Ok(()) => lines.push(format!(
-                        "[ok] priority: {}",
-                        self.cfg.optimizer.process_priority.as_label()
-                    )),
-                    Err(e) => lines.push(format!("[warn] priority: {e}")),
+        match report {
+            Ok(report) => {
+                self.launch_log = report.lines;
+                if let Some(pid) = report.pid {
+                    self.ledger_count = StateLedger::load_count(&self.config_path);
+                    self.roblox_running = optimizer::is_roblox_running();
+                    self.set_status(format!("launched pid {pid}"), StatusLevel::Ok);
+                } else if dry_run {
+                    self.set_status("dry run complete", StatusLevel::Ok);
                 }
-                if eff_cpu == CpuProfile::IntelHybrid
-                    && self.cfg.optimizer.intel_pcore_affinity
-                    && let Some(mask) = self.hw.pcore_affinity_mask
-                {
-                    match optimizer::set_process_affinity_mask(pid, mask) {
-                        Ok(()) => lines.push(format!("[ok] Intel P-core affinity: 0x{mask:x}")),
-                        Err(e) => lines.push(format!("[warn] affinity: {e}")),
-                    }
-                }
-                StateLedger::record(
-                    &self.config_path,
-                    "launch",
-                    format!("pid={pid}, cpu={}", eff_cpu.as_label()),
-                );
-                self.ledger_count = StateLedger::load_count(&self.config_path);
-                if self.cfg.needs_watcher(prev_power_guid.is_some())
-                    && let Err(e) = watcher::spawn_watcher_subprocess(pid, prev_power_guid.as_deref())
-                {
-                    lines.push(format!("[warn] watcher: {e}"));
-                }
-                self.launch_log = lines;
-                self.roblox_running = optimizer::is_roblox_running();
-                self.set_status(format!("launched pid {pid}"), StatusLevel::Ok);
             }
             Err(e) => {
-                lines.push(format!("[err] {e}"));
-                self.launch_log = lines;
                 self.set_status(e, StatusLevel::Err);
             }
         }

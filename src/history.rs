@@ -58,14 +58,7 @@ impl SessionHistory {
         capped.truncate();
         let body = serde_json::to_string_pretty(&capped)
             .map_err(|e| format!("failed to serialize session history: {e}"))?;
-        let tmp = path.with_extension("json.tmp");
-        fs::write(&tmp, format!("{body}\n"))
-            .map_err(|e| format!("failed to write history '{}': {e}", tmp.display()))?;
-        if let Err(e) = fs::rename(&tmp, &path) {
-            let _ = fs::remove_file(&tmp);
-            return Err(format!("failed to replace '{}': {e}", path.display()));
-        }
-        Ok(())
+        crate::persist::atomic_write(&path, format!("{body}\n").as_bytes())
     }
 
     /// Appends one entry and keeps only the newest [`MAX_SESSION_ENTRIES`].
