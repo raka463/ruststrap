@@ -18,6 +18,8 @@ use ruststrap::mods;
 use ruststrap::network::{self, DnsPreset};
 use ruststrap::optimizer;
 use ruststrap::roblox;
+use ruststrap::shortcuts::{self, ShortcutLocation, ShortcutSpec};
+use ruststrap::startup;
 use ruststrap::watcher;
 use slint::winit_030::WinitWindowAccessor;
 use slint::{CloseRequestResponse, ComponentHandle, LogicalPosition, LogicalSize, Timer, TimerMode, Weak};
@@ -647,12 +649,22 @@ fn handle_row_event(ui: &AppWindow, shared: &SharedState, _context: &str, id: &s
                 "flag_import" => st.import_buf = value.to_string(),
                 "flag_check_key" => st.test_flag_key = value.to_string(),
                 "flag_check_value" => st.test_flag_val = value.to_string(),
+                "shortcut_name" => st.shortcut_name = value.to_string(),
+                "shortcut_place_id" => st.shortcut_place_id = value.to_string(),
                 _ => {}
             }
             return;
         }
         "apply-text" => {
             match id {
+                "shortcut_name" => {
+                    st.shortcut_name = value.to_string();
+                    refresh_ui(ui, &mut st);
+                }
+                "shortcut_place_id" => {
+                    st.shortcut_place_id = value.to_string();
+                    refresh_ui(ui, &mut st);
+                }
                 "preferred_region" => {
                     st.cfg.watcher.preferred_region = value.to_string();
                     st.save_config();
@@ -760,6 +772,29 @@ fn handle_row_event(ui: &AppWindow, shared: &SharedState, _context: &str, id: &s
                 st.cfg.launch_minimized_to_tray = !st.cfg.launch_minimized_to_tray;
                 changed = true;
                 save = true;
+            }
+            "start_with_windows" => {
+                let target = !st.startup_enabled;
+                match startup::set_enabled(target) {
+                    Ok(()) => {
+                        st.startup_enabled = startup::is_enabled().unwrap_or(target);
+                        let enabled = st.startup_enabled;
+                        st.set_status(
+                            if enabled {
+                                "Start with Windows enabled"
+                            } else {
+                                "Start with Windows disabled"
+                            },
+                            StatusLevel::Ok,
+                        );
+                    }
+                    Err(e) => st.set_status(e, StatusLevel::Err),
+                }
+                changed = true;
+            }
+            "shortcut_start_menu" => {
+                st.shortcut_start_menu = !st.shortcut_start_menu;
+                changed = true;
             }
             _ => {}
         },
@@ -922,6 +957,53 @@ fn handle_row_event(ui: &AppWindow, shared: &SharedState, _context: &str, id: &s
                     changed = true;
                 }
                 "flag_check_key" | "flag_check_value" => {
+                    changed = true;
+                }
+                "shortcut_name" | "shortcut_place_id" => {
+                    changed = true;
+                }
+                "shortcuts" => {
+                    let name = st.shortcut_name.clone();
+                    let place_id = if st.shortcut_place_id.trim().is_empty() {
+                        None
+                    } else {
+                        match st.shortcut_place_id.trim().parse::<u64>() {
+                            Ok(id) if id > 0 => Some(id),
+                            _ => {
+                                st.set_status("place ID must be a positive integer", StatusLevel::Err);
+                                refresh_ui(ui, &mut st);
+                                return;
+                            }
+                        }
+                    };
+                    let location = if st.shortcut_start_menu {
+                        ShortcutLocation::StartMenu
+                    } else {
+                        ShortcutLocation::Desktop
+                    };
+                    let spec = ShortcutSpec { name, location, place_id };
+                    let manifest = match st.config_path.parent() {
+                        Some(dir) if !dir.as_os_str().is_empty() => dir.join("shortcuts.json"),
+                        _ => PathBuf::from("shortcuts.json"),
+                    };
+                    match std::env::current_exe()
+                        .map_err(|e| format!("failed to locate current exe: {e}"))
+                        .and_then(|exe| shortcuts::create_shortcut(&spec, &exe, &manifest))
+                    {
+                        Ok(path) => st.set_status(format!("shortcut created: {}", path.display()), StatusLevel::Ok),
+                        Err(e) => st.set_status(e, StatusLevel::Err),
+                    }
+                    changed = true;
+                }
+                "shortcuts_remove" => {
+                    let manifest = match st.config_path.parent() {
+                        Some(dir) if !dir.as_os_str().is_empty() => dir.join("shortcuts.json"),
+                        _ => PathBuf::from("shortcuts.json"),
+                    };
+                    match shortcuts::remove_generated(&manifest) {
+                        Ok(n) => st.set_status(format!("removed {n} generated shortcut(s)"), StatusLevel::Ok),
+                        Err(e) => st.set_status(e, StatusLevel::Err),
+                    }
                     changed = true;
                 }
                 "flag_verify" => {

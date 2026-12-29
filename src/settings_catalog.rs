@@ -162,6 +162,10 @@ static CATALOG: &[SettingMeta] = &[
     // Planned v0.3.0 IDs reserved in the catalog
     revert("start_with_windows", "Start with Windows", "Launch ruststrap hidden in the tray when you sign in.", STAB),
     revert("shortcuts", "Desktop and Start Menu shortcuts", "Create app or per-place shortcuts using the embedded Ruststrap icon.", STAB),
+    revert("shortcut_name", "Shortcut name", "File name for the shortcut; separators and reserved device names are rejected.", STAB),
+    revert("shortcut_place_id", "Shortcut place ID", "Optional positive Place ID; leave blank for an app shortcut, or set one for a one-click rejoin shortcut.", STAB),
+    revert("shortcut_start_menu", "Start Menu shortcut", "When on, create shortcuts in Start Menu > Programs > ruststrap; otherwise create them on the Desktop.", STAB),
+    revert("shortcuts_remove", "Remove generated shortcuts", "Delete only shortcuts listed in ruststrap's manifest that still target this executable.", STAB),
     revert("profiles", "Profiles and presets", "Save, switch, clone, import, and export complete tuning setups.", ALL),
     revert("studio_target", "Roblox Studio target", "Launch Studio without applying Player FastFlags, mods, or optimizations.", STAB),
     revert("font_swap", "Font pack swap", "Replace existing Roblox font files with a local pack and revert in one click.", VIS),

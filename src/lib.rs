@@ -11,4 +11,7 @@ pub mod optimizer;
 pub mod persist;
 pub mod roblox;
 pub mod settings_catalog;
+pub mod shell;
+pub mod shortcuts;
+pub mod startup;
 pub mod watcher;

@@ -480,7 +480,7 @@ fn to_wide_null(s: &str) -> Vec<u16> {
 
 /// Sets a `REG_SZ` value under `HKCU\<subkey>`. `value_name = None` targets the `(Default)` value.
 #[cfg(windows)]
-pub(crate) fn reg_set_sz(subkey: &str, value_name: Option<&str>, data: &str) -> Result<(), String> {
+pub fn reg_set_sz(subkey: &str, value_name: Option<&str>, data: &str) -> Result<(), String> {
     use windows::Win32::Foundation::ERROR_SUCCESS;
     use windows::Win32::System::Registry::{
         HKEY, HKEY_CURRENT_USER, KEY_SET_VALUE, REG_OPTION_NON_VOLATILE, REG_SZ, RegCloseKey,
@@ -535,7 +535,7 @@ pub(crate) fn reg_set_sz(subkey: &str, value_name: Option<&str>, data: &str) -> 
 
 /// Reads a `REG_SZ` value under `HKCU\<subkey>`. `value_name = None` reads the `(Default)` value.
 #[cfg(windows)]
-pub(crate) fn reg_get_sz(subkey: &str, value_name: Option<&str>) -> Option<String> {
+pub fn reg_get_sz(subkey: &str, value_name: Option<&str>) -> Option<String> {
     use windows::Win32::Foundation::ERROR_SUCCESS;
     use windows::Win32::System::Registry::{
         HKEY, HKEY_CURRENT_USER, KEY_QUERY_VALUE, REG_SZ, REG_VALUE_TYPE, RegCloseKey,
@@ -606,7 +606,7 @@ pub(crate) fn reg_get_sz(subkey: &str, value_name: Option<&str>) -> Option<Strin
 
 /// Deletes a single value under `HKCU\<subkey>`. Missing values are treated as success.
 #[cfg(windows)]
-fn reg_delete_value(subkey: &str, value_name: Option<&str>) -> Result<(), String> {
+pub fn reg_delete_value(subkey: &str, value_name: Option<&str>) -> Result<(), String> {
     use windows::Win32::Foundation::{ERROR_FILE_NOT_FOUND, ERROR_SUCCESS};
     use windows::Win32::System::Registry::{
         HKEY, HKEY_CURRENT_USER, KEY_SET_VALUE, RegCloseKey, RegDeleteValueW, RegOpenKeyExW,
@@ -646,7 +646,7 @@ fn reg_delete_value(subkey: &str, value_name: Option<&str>) -> Result<(), String
 
 /// Deletes `HKCU\<subkey>` and all its child keys. Missing keys are treated as success.
 #[cfg(windows)]
-pub(crate) fn reg_delete_tree(subkey: &str) -> Result<(), String> {
+pub fn reg_delete_tree(subkey: &str) -> Result<(), String> {
     use windows::Win32::Foundation::{ERROR_FILE_NOT_FOUND, ERROR_SUCCESS};
     use windows::Win32::System::Registry::{HKEY_CURRENT_USER, RegDeleteTreeW};
     use windows::core::PCWSTR;

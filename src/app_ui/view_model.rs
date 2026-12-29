@@ -13,6 +13,7 @@ use ruststrap::network::NetworkDiagnostics;
 use ruststrap::optimizer;
 use ruststrap::roblox::{self, RobloxInstallation};
 use ruststrap::settings_catalog::{setting_meta, Impact, SafetyBadge, SettingMeta};
+use ruststrap::startup;
 use ruststrap::watcher::{self, WatcherStatus};
 use slint::{ComponentHandle, ModelRc, SharedString, VecModel};
 use std::path::PathBuf;
@@ -142,6 +143,10 @@ pub struct AppState {
     pub log_verify: Option<LogVerifyReport>,
     pub flag_drafts: std::collections::BTreeMap<String, String>,
     pub reset_confirm: bool,
+    pub startup_enabled: bool,
+    pub shortcut_name: String,
+    pub shortcut_place_id: String,
+    pub shortcut_start_menu: bool,
     pub current_view: View,
     pub status: StatusBanner,
     pub visible: bool,
@@ -215,6 +220,10 @@ impl AppState {
             log_verify: None,
             flag_drafts: std::collections::BTreeMap::new(),
             reset_confirm: false,
+            startup_enabled: startup::is_enabled().unwrap_or(false),
+            shortcut_name: "ruststrap".to_string(),
+            shortcut_place_id: String::new(),
+            shortcut_start_menu: false,
             current_view: View::Home,
             status,
             visible: false,
@@ -992,6 +1001,21 @@ fn settings_rows(state: &AppState) -> Vec<UiRow> {
         i18n::t(lang, Key::StoreStartMinimized),
         state.cfg.launch_minimized_to_tray,
     ));
+    rows.push(toggle("start_with_windows", "Start with Windows", state.startup_enabled));
+    rows.push(text("shortcut_name", "Shortcut name", state.shortcut_name.clone(), ""));
+    rows.push(text(
+        "shortcut_place_id",
+        "Shortcut place ID (optional)",
+        state.shortcut_place_id.clone(),
+        "",
+    ));
+    rows.push(toggle(
+        "shortcut_start_menu",
+        "Start Menu shortcut",
+        state.shortcut_start_menu,
+    ));
+    rows.push(action("shortcuts", "Shortcuts", "Create shortcut"));
+    rows.push(action("shortcuts_remove", "Remove generated shortcuts", "Remove generated"));
     rows
 }
 

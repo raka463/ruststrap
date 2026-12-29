@@ -2,7 +2,7 @@
 
 mod app_ui;
 
-use ruststrap::{cleaner, flags, hardware, launch, roblox, watcher};
+use ruststrap::{cleaner, flags, hardware, history, launch, roblox, shell, watcher};
 
 use ruststrap::config::Config;
 use ruststrap::flags::Allowlist;
@@ -83,6 +83,27 @@ fn attach_parent_console() {}
 
 fn main() -> ExitCode {
     let raw_args: Vec<String> = std::env::args().skip(1).filter(|a| !a.is_empty()).collect();
+
+    if raw_args.iter().any(|a| a == "--rejoin") {
+        attach_parent_console();
+        let Some(raw) = arg_value(&raw_args, "--rejoin") else {
+            eprintln!("[ruststrap] error: --rejoin requires a place ID");
+            return ExitCode::FAILURE;
+        };
+        return match raw.parse::<u64>() {
+            Ok(id) if id > 0 => match shell::open_url(&history::SessionHistory::rejoin_url(id)) {
+                Ok(()) => ExitCode::SUCCESS,
+                Err(e) => {
+                    eprintln!("[ruststrap] error: {e}");
+                    ExitCode::FAILURE
+                }
+            },
+            _ => {
+                eprintln!("[ruststrap] error: place ID must be a positive integer");
+                ExitCode::FAILURE
+            }
+        };
+    }
 
     if raw_args.iter().any(|a| a == "--register") {
         attach_parent_console();
@@ -189,12 +210,16 @@ fn main() -> ExitCode {
         };
     }
 
-    if raw_args.is_empty() || (raw_args.len() == 1 && raw_args[0] == "--ui") {
+    let ui_mode = raw_args.is_empty()
+        || (raw_args.iter().any(|a| a == "--ui")
+            && raw_args.iter().all(|a| a == "--ui" || a == "--minimized"));
+    if ui_mode {
         let Some(_gui_guard) = acquire_gui_instance_guard() else {
             return ExitCode::SUCCESS;
         };
         let config_path = Config::default_path();
-        let open_minimized = raw_args.len() == 1 && raw_args[0] == "--ui";
+        let open_minimized = raw_args.iter().any(|a| a == "--minimized")
+            || (raw_args.len() == 1 && raw_args[0] == "--ui");
         return match app_ui::run_gui(config_path, open_minimized) {
             Ok(()) => ExitCode::SUCCESS,
             Err(e) => {
