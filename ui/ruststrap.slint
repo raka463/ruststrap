@@ -12,8 +12,10 @@ import { OnboardingView } from "views/OnboardingView.slint";
 
 export component AppWindow inherits Window {
     title: "ruststrap";
-    width: 1080px;
-    height: 700px;
+    min-width: 760px;
+    min-height: 520px;
+    preferred-width: 1080px;
+    preferred-height: 700px;
     background: Theme.bg;
     icon: root.app-icon;
     default-font-family: "Segoe UI";
@@ -145,9 +147,16 @@ export component AppWindow inherits Window {
                                 vertical-alignment: center;
                                 horizontal-stretch: 1;
                             }
-                            StatusPulse {
-                                active: root.roblox-running;
-                                tone: Theme.ok;
+                            HorizontalLayout {
+                                width: 16px;
+                                height: 20px;
+                                alignment: center;
+                                cross-axis-self-alignment: center;
+                                StatusPulse {
+                                    active: root.roblox-running;
+                                    tone: Theme.ok;
+                                    cross-axis-self-alignment: center;
+                                }
                             }
                             Text {
                                 text: root.roblox-running ? "Roblox running" : "Roblox idle";
@@ -257,7 +266,7 @@ export component AppWindow inherits Window {
 
                     // Status bar
                     Rectangle {
-                        height: 36px;
+                        height: 42px;
                         background: Theme.surface;
                         border-width: 0px;
                         Rectangle {
@@ -270,6 +279,8 @@ export component AppWindow inherits Window {
                         HorizontalLayout {
                             padding-left: Theme.space-l;
                             padding-right: Theme.space-l;
+                            padding-top: Theme.space-xs;
+                            padding-bottom: Theme.space-xs;
                             spacing: Theme.space-m;
                             Text {
                                 text: root.uri-text;
